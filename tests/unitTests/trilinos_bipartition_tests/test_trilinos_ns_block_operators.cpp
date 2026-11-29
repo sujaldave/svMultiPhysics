@@ -12,7 +12,9 @@
 
 #include "Teuchos_DefaultSerialComm.hpp"
 
+#include <fstream>
 #include <limits>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -353,6 +355,82 @@ TEST(TrilinosSchurAMG, VCycleReducesResidualAndIsSymmetric)
   EXPECT_THROW(factory::create_preconditioner(
       consts::PreconditionerType::PREC_TRILINOS_SCHUR_AMG,
       factory::SolverRole::momentum_gmres, matrix), std::runtime_error);
+}
+
+TEST(TrilinosSchurAMG, ReadsPlainAndStratimikosOverrideFiles)
+{
+  namespace factory = trilinos_bipartition::preconditioners;
+  const std::string plain = ::testing::TempDir() + "schur_plain.xml";
+  const std::string wrapped = ::testing::TempDir() + "schur_stratimikos.xml";
+  std::ofstream(plain) << "<ParameterList name=\"MueLu\">"
+      "<Parameter name=\"multigrid algorithm\" type=\"string\" value=\"sa\"/></ParameterList>";
+  std::ofstream(wrapped) << "<ParameterList>"
+      "<Parameter name=\"Linear Solver Type\" type=\"string\" value=\"Belos\"/>"
+      "<ParameterList name=\"Preconditioner Types\"><ParameterList name=\"MueLu\">"
+      "<Parameter name=\"max levels\" type=\"int\" value=\"3\"/>"
+      "</ParameterList></ParameterList></ParameterList>";
+  const auto a = factory::read_schur_amg_overrides(plain);
+  EXPECT_EQ(a->get<std::string>("multigrid algorithm"), "sa");
+  const auto b = factory::read_schur_amg_overrides(wrapped);
+  EXPECT_EQ(b->numParams(), 1);
+  EXPECT_EQ(b->get<int>("max levels"), 3);
+  EXPECT_THROW(factory::read_schur_amg_overrides(::testing::TempDir() + "missing.xml"),
+      std::runtime_error);
+}
+
+TEST(TrilinosSchurAMG, OverridesReplaceOnlyIncompatibleBuiltInSettings)
+{
+  namespace factory = trilinos_bipartition::preconditioners;
+  const auto builtin = [] {
+    Teuchos::ParameterList list;
+    list.set("max levels", 10);
+    list.set("smoother: type", "RELAXATION");
+    list.sublist("smoother: params").set("relaxation: type", "Jacobi");
+    list.sublist("smoother: params").set("relaxation: damping factor", 0.9);
+    list.set("coarse: type", "KLU");
+    list.sublist("coarse: params").set("chebyshev: degree", 8);
+    list.set("reuse: type", "RP");
+    return list;
+  };
+  // Same smoother: entries merge and the built-in damping is kept.
+  auto merged = builtin();
+  Teuchos::ParameterList sweeps;
+  sweeps.sublist("smoother: params").set("relaxation: sweeps", 1);
+  sweeps.set("coarse: type", "Klu");
+  factory::apply_schur_amg_overrides(merged, sweeps, true);
+  EXPECT_EQ(merged.sublist("smoother: params").get<double>("relaxation: damping factor"), 0.9);
+  EXPECT_EQ(merged.sublist("smoother: params").get<int>("relaxation: sweeps"), 1);
+  EXPECT_TRUE(merged.isSublist("coarse: params"));
+  EXPECT_EQ(merged.get<std::string>("reuse: type"), "RP");
+  // Another smoother or coarse solver drops the built-in parameters.
+  auto replaced = builtin();
+  Teuchos::ParameterList chebyshev;
+  chebyshev.set("smoother: type", "CHEBYSHEV");
+  chebyshev.sublist("smoother: params").set("chebyshev: degree", 3);
+  chebyshev.set("coarse: type", "Klu2");
+  chebyshev.set("multigrid algorithm", "sa");
+  factory::apply_schur_amg_overrides(replaced, chebyshev, false);
+  EXPECT_FALSE(replaced.sublist("smoother: params").isParameter("relaxation: type"));
+  EXPECT_FALSE(replaced.sublist("smoother: params").isParameter("relaxation: damping factor"));
+  EXPECT_EQ(replaced.sublist("smoother: params").get<int>("chebyshev: degree"), 3);
+  EXPECT_FALSE(replaced.isSublist("coarse: params"));
+  EXPECT_EQ(replaced.get<std::string>("multigrid algorithm"), "sa");
+  EXPECT_EQ(replaced.get<std::string>("reuse: type"), "none");
+  auto relaxed = builtin();
+  Teuchos::ParameterList gauss_seidel;
+  gauss_seidel.sublist("smoother: params").set("relaxation: type", "Symmetric Gauss-Seidel");
+  factory::apply_schur_amg_overrides(relaxed, gauss_seidel, true);
+  EXPECT_FALSE(relaxed.sublist("smoother: params").isParameter("relaxation: damping factor"));
+  auto split = builtin();
+  Teuchos::ParameterList pre;
+  pre.set("smoother: pre type", "RELAXATION");
+  factory::apply_schur_amg_overrides(split, pre, true);
+  EXPECT_FALSE(split.isParameter("smoother: type"));
+  EXPECT_FALSE(split.isSublist("smoother: params"));
+  auto stale = builtin();
+  Teuchos::ParameterList rap;
+  rap.set("reuse: type", "RAP");
+  EXPECT_THROW(factory::apply_schur_amg_overrides(stale, rap, true), std::runtime_error);
 }
 
 TEST(TrilinosSchurAMG, RejectsInvalidSetupWithoutRepairingTheSolveMatrix)

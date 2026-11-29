@@ -46,6 +46,9 @@ def main():
     parser.add_argument('--assembly-stats', action='store_true')
     parser.add_argument('--schur-reuse', choices=['transfers','fresh'], default='transfers')
     parser.add_argument('--schur-operator', choices=['explicit','factored'], default='explicit')
+    parser.add_argument('--schur-xml', type=Path,
+                        help='MueLu overrides for the pressure Schur AMG; copied into each run '
+                             'directory as schurMueluOptions.xml.')
     parser.add_argument('--runtime-details', action='store_true')
     parser.add_argument('--profile-mpi', action='store_true', help='Include MPI tracing in a separate Nsight profile.')
     parser.add_argument('--profile', choices=['nsys'], help='Profile a separate short run; not a timing benchmark.')
@@ -63,6 +66,8 @@ def main():
         parser.error('mpirun-args and rank-wrapper require the mpirun launcher')
     if args.rank_wrapper and not os.access(args.rank_wrapper, os.X_OK):
         parser.error(f'rank wrapper is not executable: {args.rank_wrapper}')
+    if args.schur_xml and not args.schur_xml.is_file():
+        parser.error(f'schur-xml does not exist: {args.schur_xml}')
     exe = args.exe.resolve()
     if not exe.is_file():
         parser.error(f"executable does not exist: {exe}")
@@ -75,6 +80,8 @@ def main():
         run = output / f'run-{i + 1}'
         run.mkdir()  # Never overwrite prior measurements.
         (run / 'mesh').symlink_to(case / 'mesh', target_is_directory=True)
+        if args.schur_xml:
+            (run / 'schurMueluOptions.xml').write_bytes(args.schur_xml.read_bytes())
         tree = ET.parse(case / 'solver.xml')
         root = tree.getroot()
         general = root.find('GeneralSimulationParameters')
@@ -121,6 +128,8 @@ def main():
         env['SV_TRILINOS_ASSEMBLY'] = args.assembly
         env['SV_TRILINOS_SCHUR_REUSE'] = args.schur_reuse
         env['SV_TRILINOS_SCHUR_OPERATOR'] = args.schur_operator
+        if args.schur_xml:
+            env['SV_TRILINOS_SCHUR_XML'] = 'schurMueluOptions.xml'
         env.pop('SV_TRILINOS_RUNTIME_DETAILS',None)
         env.pop('SV_TRILINOS_AMG_DETAILS',None)
         if args.runtime_details:
@@ -174,7 +183,8 @@ def main():
         communication = {key: env[key] for key in sorted(env)
                          if key.startswith(('UCX_', 'OMPI_MCA_', 'TPETRA_', 'NCCL_'))
                          or key in ('CUDA_DEVICE_ORDER', 'SVMP_BIND', 'SVMP_COMM')}
-        record = dict(schur_coarse=env.get('SV_TRILINOS_SCHUR_COARSE','klu'), gpu_aware_mpi=env.get('TPETRA_ASSUME_GPU_AWARE_MPI','auto'),
+        record = dict(schur_xml=str(args.schur_xml.resolve()) if args.schur_xml else None,
+                      schur_coarse=env.get('SV_TRILINOS_SCHUR_COARSE','klu'), gpu_aware_mpi=env.get('TPETRA_ASSUME_GPU_AWARE_MPI','auto'),
                       communication=communication, timed_out=timed_out, timeout_s=args.timeout or None, schur_reuse=args.schur_reuse, schur_operator=args.schur_operator,
                       profiled=bool(args.profile), boundary_stats=boundary_stats,
                       executable=str(exe), case=str(case), preconditioner=args.preconditioner,

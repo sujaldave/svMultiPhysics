@@ -1,0 +1,5 @@
+<!-- Built-in hierarchy; all-at-once RAP and implicit transpose (MueLu guide ch. 4: setup cost) -->
+<ParameterList name="MueLu">
+  <Parameter name="rap: triple product" type="bool" value="true"/>
+  <Parameter name="transpose: use implicit" type="bool" value="true"/>
+</ParameterList>

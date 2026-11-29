@@ -12,13 +12,18 @@
 #ifdef WITH_TRILINOS
 
 #include "Teuchos_CommHelpers.hpp"
+#include "Teuchos_XMLParameterListHelpers.hpp"
 #include "TpetraExt_MatrixMatrix.hpp"
 #include "KokkosKernels_Handle.hpp"
 #include "KokkosSparse_spgemm.hpp"
 
+#include <cctype>
 #include <cmath>
 #include <algorithm>
+#include <fstream>
+#include <functional>
 #include <limits>
+#include <sstream>
 
 #include <stdexcept>
 #include <cstdlib>
@@ -232,16 +237,47 @@ double schur_spectral_bound(
   return bound;
 }
 
+// Optional MueLu overrides for the Schur AMG: SV_TRILINOS_SCHUR_XML names the
+// file, otherwise schurMueluOptions.xml in the run directory is used if present.
+// Read once per run; the digest identifies the content in cache signatures.
+struct SchurAMGOverrides {
+  std::string path,digest;
+  Teuchos::RCP<const Teuchos::ParameterList> list;
+};
+
+const SchurAMGOverrides& schur_amg_overrides() {
+  static const SchurAMGOverrides overrides=[] {
+    SchurAMGOverrides result;
+    const char* variable=std::getenv("SV_TRILINOS_SCHUR_XML");
+    const bool named=variable && *variable;
+    result.path=named ? variable : "schurMueluOptions.xml";
+    std::ifstream file(result.path);
+    if (!file.good()) {
+      if (named) throw std::runtime_error("SV_TRILINOS_SCHUR_XML: cannot read '"+result.path+"'");
+      result.path.clear();
+      return result;
+    }
+    std::ostringstream text;
+    text << file.rdbuf();
+    std::ostringstream digest;
+    digest << std::hex << std::hash<std::string>{}(text.str());
+    result.digest=digest.str();
+    result.list=read_schur_amg_overrides(result.path);
+    return result;
+  }();
+  return overrides;
+}
+
 // Schur AMG options; each is a run-wide environment choice. The signature
 // invalidates a cached hierarchy if any choice differs from the one it used.
 struct SchurAMGOptions {
-  std::string coarse,smoother,damping;
+  std::string coarse,smoother,damping,overrides;
   int sweeps,levels,coarse_size,aggregate_min,aggregate_max;
   double drop_tolerance;
   std::string signature() const {
     return coarse+"/"+smoother+"/"+damping+"/"+std::to_string(sweeps)+"/"+std::to_string(drop_tolerance)+
         "/"+std::to_string(levels)+"/"+std::to_string(coarse_size)+"/"+std::to_string(aggregate_min)+
-        "-"+std::to_string(aggregate_max);
+        "-"+std::to_string(aggregate_max)+(overrides.empty() ? "" : "/xml:"+overrides);
   }
 };
 
@@ -265,6 +301,7 @@ SchurAMGOptions schur_amg_options() {
   options.drop_tolerance=drop && *drop ? std::stod(drop) : 0.0;
   if (!(options.drop_tolerance>=0.0 && options.drop_tolerance<1.0))
     throw std::runtime_error("SV_TRILINOS_SCHUR_DROP_TOL must be in [0, 1)");
+  options.overrides=schur_amg_overrides().digest;
   return options;
 }
 
@@ -340,9 +377,19 @@ Teuchos::RCP<Tpetra_Operator> create_schur_amg(
   // RP retains transfers, but recomputes every coarse matrix and smoother.
   // RAP would retain coarse numerical matrices and is unsuitable here.
   parameters.set("reuse: type", reuse_transfers ? "RP" : "none");
+  const auto& overrides=schur_amg_overrides();
+  if (overrides.list!=Teuchos::null) {
+    apply_schur_amg_overrides(parameters,*overrides.list,reuse_transfers);
+    static bool announced=false;
+    if (!announced && matrix->getComm()->getRank()==0)
+      std::cout << "[SchurAMG] MueLu overrides from " << overrides.path << " ("
+                << overrides.list->numParams() << " entries, digest " << overrides.digest << ")" << std::endl;
+    announced=true;
+  }
   auto result=MueLu::CreateTpetraPreconditioner(
       Teuchos::rcp_static_cast<Tpetra_Operator>(matrix), parameters);
-  if (options.coarse=="chebyshev") {
+  if (options.coarse=="chebyshev" &&
+      (overrides.list==Teuchos::null || !overrides.list->isParameter("coarse: type"))) {
     using Matrix=Xpetra::Matrix<double,LO,GO,Node>;
     auto hierarchy=result->GetHierarchy();
     const auto coarse_matrix=hierarchy->GetLevel(hierarchy->GetNumLevels()-1)
@@ -354,13 +401,75 @@ Teuchos::RCP<Tpetra_Operator> create_schur_amg(
   if (std::getenv("SV_TRILINOS_AMG_DETAILS")) {
     std::cout << "[SchurAMG] options " << options.signature() << " jacobi_damping="
               << (options.smoother=="jacobi" ? 1.8/bound : 0.0) << std::endl;
+    std::cout << "[SchurAMG] MueLu parameters:" << std::endl;
+    parameters.print(std::cout,Teuchos::ParameterList::PrintOptions().indent(2).showTypes(true));
     auto stream=Teuchos::getFancyOStream(Teuchos::rcpFromRef(std::cout));
     result->GetHierarchy()->describe(*stream,Teuchos::VERB_HIGH);
   }
   return result;
 }
 
+bool same_name(const std::string& a,const std::string& b) {
+  return a.size()==b.size() && std::equal(a.begin(),a.end(),b.begin(),
+      [](unsigned char x,unsigned char y) { return std::tolower(x)==std::tolower(y); });
+}
+
+std::string string_entry(const Teuchos::ParameterList& list,const std::string& name) {
+  return list.isType<std::string>(name) ? list.get<std::string>(name) : std::string();
+}
+
+std::string relaxation_type(const Teuchos::ParameterList& list) {
+  return list.isSublist("smoother: params") ?
+      string_entry(list.sublist("smoother: params"),"relaxation: type") : std::string();
+}
+
 } // namespace
+
+Teuchos::RCP<const Teuchos::ParameterList> read_schur_amg_overrides(const std::string& path)
+{
+  Teuchos::RCP<Teuchos::ParameterList> list;
+  try {
+    list=Teuchos::getParametersFromXmlFile(path);
+  } catch (const std::exception& error) {
+    throw std::runtime_error("[SchurAMG] cannot read MueLu overrides '"+path+"': "+error.what());
+  }
+  if (list->isSublist("Preconditioner Types") &&
+      list->sublist("Preconditioner Types").isSublist("MueLu")) {
+    return Teuchos::rcp(new Teuchos::ParameterList(
+        list->sublist("Preconditioner Types").sublist("MueLu")));
+  }
+  if (list->numParams()==1 && list->isSublist("MueLu"))
+    return Teuchos::rcp(new Teuchos::ParameterList(list->sublist("MueLu")));
+  return list;
+}
+
+void apply_schur_amg_overrides(Teuchos::ParameterList& parameters,
+    const Teuchos::ParameterList& overrides, bool reuse_transfers)
+{
+  const std::string reuse=string_entry(overrides,"reuse: type");
+  if (same_name(reuse,"RAP") || same_name(reuse,"full"))
+    throw std::runtime_error("[SchurAMG] reuse: type '"+reuse+"' keeps stale coarse matrices; "
+        "use none, S, tP or RP");
+  bool replace_smoother=false;
+  for (const char* name : {"smoother: pre type","smoother: post type",
+                           "smoother: pre params","smoother: post params"})
+    replace_smoother=replace_smoother || overrides.isParameter(name);
+  const std::string smoother=string_entry(overrides,"smoother: type");
+  replace_smoother=replace_smoother ||
+      (!smoother.empty() && !same_name(smoother,string_entry(parameters,"smoother: type")));
+  const std::string relaxation=relaxation_type(overrides);
+  replace_smoother=replace_smoother ||
+      (!relaxation.empty() && !same_name(relaxation,relaxation_type(parameters)));
+  if (replace_smoother) {
+    parameters.remove("smoother: type",false);
+    parameters.remove("smoother: params",false);
+  }
+  const std::string coarse=string_entry(overrides,"coarse: type");
+  if (!coarse.empty() && !same_name(coarse,string_entry(parameters,"coarse: type")))
+    parameters.remove("coarse: params",false);
+  parameters.setParameters(overrides);
+  if (!reuse_transfers) parameters.set("reuse: type","none");
+}
 
 Teuchos::RCP<Tpetra_CrsMatrix> build_schur_preconditioning_matrix(
     const Teuchos::RCP<Tpetra_CrsMatrix>& L,

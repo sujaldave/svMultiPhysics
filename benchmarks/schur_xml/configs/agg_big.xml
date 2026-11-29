@@ -1,0 +1,5 @@
+<!-- Unsmoothed, larger aggregates (guide: ~27 per aggregate in 3D): fewer, cheaper levels -->
+<ParameterList name="MueLu">
+  <Parameter name="aggregation: min agg size" type="int" value="8"/>
+  <Parameter name="aggregation: max agg size" type="int" value="27"/>
+</ParameterList>

@@ -1,0 +1,26 @@
+# label            config (configs/<name>.xml, or - for none)  [SV_TRILINOS_* settings]
+# Each XML overrides the built-in Schur AMG list (unsmoothed aggregation 3-12,
+# 2 Jacobi sweeps damped 1.8/lambda_Gershgorin, KLU coarse <= 200 rows, RP reuse).
+baseline           -
+env_power1_2lev    -                  SV_TRILINOS_SCHUR_DAMPING=power SV_TRILINOS_SCHUR_SWEEPS=1 SV_TRILINOS_SCHUR_AGG_MIN=2 SV_TRILINOS_SCHUR_AGG_MAX=6 SV_TRILINOS_SCHUR_LEVELS=2 SV_TRILINOS_SCHUR_COARSE_SIZE=5000
+setup_triple       setup_triple
+jacobi1            jacobi1
+power_jacobi2      -                  SV_TRILINOS_SCHUR_DAMPING=power
+agg_big            agg_big
+w_cycle            w_cycle
+half_transfers     half_transfers
+unsm_cheb2         unsm_cheb2
+unsm_cheb3         unsm_cheb3
+unsm_2lev_cheb2    unsm_2lev_cheb2
+sa_jacobi          sa_jacobi
+sa_cheb2           sa_cheb2
+sa_cheb2_agg_big   sa_cheb2_agg_big
+sa_cheb2_drop      sa_cheb2_drop
+mg_gpu             mg_gpu
+sa_cheb1_drop      sa_cheb1_drop
+sa_cheb2_drop05    sa_cheb2_drop05
+sa_cheb2_drop10    sa_cheb2_drop10
+sa_cheb2_drop_r20  sa_cheb2_drop_r20
+sa_cheb2_drop_2lev sa_cheb2_drop_2lev
+sa_jacobi1_drop_power sa_jacobi1_drop  SV_TRILINOS_SCHUR_DAMPING=power
+sa_cheb1_drop_2lev sa_cheb1_drop_2lev

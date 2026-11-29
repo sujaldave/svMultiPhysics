@@ -1,0 +1,11 @@
+<!-- SA, drop tol 0.02, built-in Jacobi with one sweep -->
+<ParameterList name="MueLu">
+  <Parameter name="multigrid algorithm" type="string" value="sa"/>
+  <Parameter name="transpose: use implicit" type="bool" value="true"/>
+  <Parameter name="aggregation: drop scheme" type="string" value="classical"/>
+  <Parameter name="aggregation: drop tol" type="double" value="0.02"/>
+  <Parameter name="sa: use filtered matrix" type="bool" value="true"/>
+  <ParameterList name="smoother: params">
+    <Parameter name="relaxation: sweeps" type="int" value="1"/>
+  </ParameterList>
+</ParameterList>

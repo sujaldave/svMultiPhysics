@@ -146,6 +146,31 @@ Teuchos::RCP<Tpetra_CrsMatrix> build_schur_preconditioning_matrix(
     const Teuchos::RCP<Tpetra_CrsMatrix>& B);
 
 /**
+ * @brief Read MueLu overrides for the pressure Schur AMG from an XML file.
+ *
+ * The file is a Teuchos ParameterList of MueLu parameters. A Stratimikos file
+ * (such as MueLu's example mg-gpu.xml) is also accepted: its
+ * "Preconditioner Types"/"MueLu" sublist is used. So is a list whose only
+ * entry is a "MueLu" sublist.
+ * @throws std::runtime_error If the file cannot be read or parsed.
+ */
+Teuchos::RCP<const Teuchos::ParameterList> read_schur_amg_overrides(const std::string& path);
+
+/**
+ * @brief Merge user overrides into the built-in Schur AMG MueLu list.
+ *
+ * Overrides win; sublists (including "level N") are merged. Built-in
+ * smoother parameters are dropped when the overrides change the smoother
+ * (type, relaxation type, or separate pre/post smoothers), so no
+ * Jacobi damping or Chebyshev setting leaks into another smoother. Built-in
+ * coarse parameters are dropped likewise when "coarse: type" changes.
+ * "reuse: type" RAP and full are rejected: they keep stale coarse matrices.
+ * A hierarchy built without transfer reuse always uses "reuse: type" none.
+ */
+void apply_schur_amg_overrides(Teuchos::ParameterList& parameters,
+    const Teuchos::ParameterList& overrides, bool reuse_transfers);
+
+/**
  * @brief Construct and compute a reusable preconditioner.
  * @param type Registered Trilinos preconditioner type.
  * @param role Momentum-GMRES or pressure-CG usage.

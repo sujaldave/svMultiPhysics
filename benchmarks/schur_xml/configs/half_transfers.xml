@@ -1,0 +1,4 @@
+<!-- Built-in hierarchy; P and R stored in half (float) precision for the solve phase -->
+<ParameterList name="MueLu">
+  <Parameter name="transfers: half precision" type="bool" value="true"/>
+</ParameterList>

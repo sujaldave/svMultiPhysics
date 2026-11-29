@@ -1,0 +1,4 @@
+<!-- Built-in hierarchy with a W cycle (more coarse work per application) -->
+<ParameterList name="MueLu">
+  <Parameter name="cycle type" type="string" value="W"/>
+</ParameterList>

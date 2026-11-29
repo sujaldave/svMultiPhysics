@@ -1,0 +1,5 @@
+<!-- Smoothed aggregation (guide: start with SA for SPD), built-in Jacobi smoother -->
+<ParameterList name="MueLu">
+  <Parameter name="multigrid algorithm" type="string" value="sa"/>
+  <Parameter name="transpose: use implicit" type="bool" value="true"/>
+</ParameterList>

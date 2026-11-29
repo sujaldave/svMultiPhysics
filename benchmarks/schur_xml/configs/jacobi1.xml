@@ -1,0 +1,6 @@
+<!-- Built-in hierarchy; one damped Jacobi sweep (damping 1.8/lambda kept) -->
+<ParameterList name="MueLu">
+  <ParameterList name="smoother: params">
+    <Parameter name="relaxation: sweeps" type="int" value="1"/>
+  </ParameterList>
+</ParameterList>

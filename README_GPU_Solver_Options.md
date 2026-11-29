@@ -16,6 +16,7 @@ old final fields to roundoff (relative L2 ≤ 3e-13).
 | Power-iteration Jacobi damping instead of Gershgorin | Schur AMG | off | `SV_TRILINOS_SCHUR_DAMPING=power` |
 | Smoother sweeps / Chebyshev (per-level λmax) / symmetric multicolor GS | Schur AMG | Jacobi, 2 sweeps | `SV_TRILINOS_SCHUR_SMOOTHER`, `SV_TRILINOS_SCHUR_SWEEPS` |
 | Levels, coarse size, aggregate size, drop tolerance | Schur AMG | 10, 200, 3–12, 0 | `SV_TRILINOS_SCHUR_LEVELS`, `_COARSE_SIZE`, `_AGG_MIN`, `_AGG_MAX`, `_DROP_TOL` |
+| Any MueLu parameter of the pressure Schur AMG, from an XML file (see `benchmarks/schur_xml/README.md`) | Schur AMG | no file | `schurMueluOptions.xml` in the case directory, or `SV_TRILINOS_SCHUR_XML=path` |
 | Coarse solver on the device | Schur AMG and generic MueLu | KLU | `SV_TRILINOS_SCHUR_COARSE` / `SV_TRILINOS_MUELU_COARSE` = `klu\|tacho\|cusolver` (Schur also `chebyshev`) |
 | AMG hierarchy reuse across Newton iterations and time steps | Generic MueLu (`trilinos-ml`): FSI, solid, scalar, mesh, any GMRES/CG equation | off (rebuilt each solve) | `SV_TRILINOS_MUELU_REUSE=none\|tP\|RP` |
 | Refresh AMG once per time step | Schur AMG and generic MueLu | every Jacobian | `SV_TRILINOS_AMG_REFRESH=jacobian\|step` |
