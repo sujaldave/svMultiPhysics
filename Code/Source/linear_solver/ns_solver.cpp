@@ -42,7 +42,7 @@ void bc_pre(fsi_linear_solver::FSILS_lhsType& lhs, const int nsd, const int dof,
           }
         }
 
-        face.nS = pow(norm::fsi_ls_normv(nsd, mynNo, lhs.commu, v),2.0);
+        face.nS = pow(fsils_norm::fsi_ls_normv(nsd, mynNo, lhs.commu, v),2.0);
 
       } else {
         face.nS = 0.0;
@@ -184,8 +184,8 @@ void ns_solver(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_l
   Rm = Rmi;
   Rc = Rci;
 
-  double eps = sqrt(pow(norm::fsi_ls_normv(nsd,mynNo,lhs.commu,Rm),2.0) + 
-                    pow(norm::fsi_ls_norms(mynNo,lhs.commu,Rc),2.0));
+  double eps = sqrt(pow(fsils_norm::fsi_ls_normv(nsd,mynNo,lhs.commu,Rm),2.0) + 
+                    pow(fsils_norm::fsi_ls_norms(mynNo,lhs.commu,Rc),2.0));
 
   #ifdef debug_ns_solver
   dmsg << "eps (Rm/Rc): " << eps;
@@ -410,7 +410,7 @@ void ns_solver(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_l
     }
   }
 
-  ls.Resc = static_cast<int>(100.0 * pow(norm::fsi_ls_norms(mynNo, lhs.commu, Rc),2.0) / ls.RI.fNorm);
+  ls.Resc = static_cast<int>(100.0 * pow(fsils_norm::fsi_ls_norms(mynNo, lhs.commu, Rc),2.0) / ls.RI.fNorm);
   ls.Resm = 100 - ls.Resc;
 
   #ifdef debug_ns_solver

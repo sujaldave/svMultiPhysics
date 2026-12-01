@@ -44,7 +44,7 @@ void bicgsv (fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_sub
 
   ls.callD = fsi_linear_solver::fsils_cpu_t();
   ls.success = false;
-  double err = norm::fsi_ls_normv(dof, mynNo, lhs.commu, R);
+  double err = fsils_norm::fsi_ls_normv(dof, mynNo, lhs.commu, R);
   double errO = err;
   ls.iNorm = err;
   double eps = std::max(ls.absTol,ls.relTol*err);
@@ -77,14 +77,14 @@ void bicgsv (fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_sub
     S = R - alpha*V;
 
     spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof, K, S, T);
-    double omega = norm::fsi_ls_normv(dof, mynNo, lhs.commu, T);
+    double omega = fsils_norm::fsi_ls_normv(dof, mynNo, lhs.commu, T);
     omega = dot::fsils_dot_v(dof, mynNo, lhs.commu, T, S) / (omega * omega);
 
     X = X + alpha*P + omega*S;
     R = S - omega*T;
 
     errO = err;
-    err =  norm::fsi_ls_normv(dof, mynNo, lhs.commu, R);
+    err =  fsils_norm::fsi_ls_normv(dof, mynNo, lhs.commu, R);
     double rhoO  = rho;
     rho = dot::fsils_dot_v(dof, mynNo, lhs.commu, R, Rh);
     beta = rho*alpha / (rhoO*omega);
@@ -143,7 +143,7 @@ void bicgss(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_subL
 
   ls.callD = fsi_linear_solver::fsils_cpu_t();
   ls.success = false;
-  double err = norm::fsi_ls_norms(mynNo, lhs.commu, R);
+  double err = fsils_norm::fsi_ls_norms(mynNo, lhs.commu, R);
   double errO = err;
   ls.iNorm = err;
   double eps = std::max(ls.absTol,ls.relTol*err);
@@ -176,14 +176,14 @@ void bicgss(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_subL
     S = R - alpha*V;
 
     spar_mul::fsils_spar_mul_ss(lhs, lhs.rowPtr, lhs.colPtr, K, S, T);
-    double omega = norm::fsi_ls_norms(mynNo, lhs.commu, T);
+    double omega = fsils_norm::fsi_ls_norms(mynNo, lhs.commu, T);
     omega = dot::fsils_dot_s(mynNo, lhs.commu, T, S) / (omega * omega);
 
     X = X + alpha*P + omega*S;
     R = S - omega*T;
 
     errO = err;
-    err =  norm::fsi_ls_norms(mynNo, lhs.commu, R);
+    err =  fsils_norm::fsi_ls_norms(mynNo, lhs.commu, R);
     double rhoO  = rho;
     rho = dot::fsils_dot_s(mynNo, lhs.commu, R, Rh);
     beta = rho*alpha / (rhoO*omega);

@@ -37,7 +37,7 @@ void schur(FSILS_lhsType& lhs, FSILS_subLsType& ls, const int dof, const Array<d
 
   double time = fsi_linear_solver::fsils_cpu_t();
   ls.success = false;
-  ls.iNorm = norm::fsi_ls_norms(mynNo, lhs.commu, R);
+  ls.iNorm = fsils_norm::fsi_ls_norms(mynNo, lhs.commu, R);
   double eps = pow(std::max(ls.absTol,ls.relTol*ls.iNorm),2.0);
   double errO = ls.iNorm*ls.iNorm;
   double err = errO;
@@ -98,7 +98,7 @@ void schur(FSILS_lhsType& lhs, FSILS_subLsType& ls, const int dof, const Array<d
     // R = R - alpha * SP
     omp_la::omp_sum_s(nNo, -alpha, R, SP);
 
-    err = norm::fsi_ls_norms(mynNo, lhs.commu, R);
+    err = fsils_norm::fsi_ls_norms(mynNo, lhs.commu, R);
     err = err * err;
     #ifdef debug_schur
     dmsg << "err: " << err;
@@ -157,7 +157,7 @@ void cgrad_v(FSILS_lhsType& lhs, FSILS_subLsType& ls, const int dof, const Array
 
   ls.callD = fsi_linear_solver::fsils_cpu_t();
   ls.success = false;
-  ls.iNorm = norm::fsi_ls_normv(dof, mynNo, lhs.commu, R);
+  ls.iNorm = fsils_norm::fsi_ls_normv(dof, mynNo, lhs.commu, R);
   double eps = pow(std::max(ls.absTol, ls.relTol* ls.iNorm), 2.0);
 
   double errO = ls.iNorm * ls.iNorm;
@@ -193,7 +193,7 @@ void cgrad_v(FSILS_lhsType& lhs, FSILS_subLsType& ls, const int dof, const Array
     omp_la::omp_sum_v(dof, nNo, alpha, X, P);
     omp_la::omp_sum_v(dof, nNo, -alpha, R, KP);
 
-    err = norm::fsi_ls_normv(dof, mynNo, lhs.commu, R);
+    err = fsils_norm::fsi_ls_normv(dof, mynNo, lhs.commu, R);
     err = err * err;
 
     omp_la::omp_sum_v(dof, nNo, errO/err, P, R);
@@ -243,7 +243,7 @@ void cgrad_s(FSILS_lhsType& lhs, FSILS_subLsType& ls, const Vector<double>& K, V
 
   ls.callD = fsi_linear_solver::fsils_cpu_t();
   ls.success = false;
-  ls.iNorm = norm::fsi_ls_norms(mynNo, lhs.commu, R);
+  ls.iNorm = fsils_norm::fsi_ls_norms(mynNo, lhs.commu, R);
   double eps = pow(std::max(ls.absTol, ls.relTol* ls.iNorm), 2.0);
   double errO = ls.iNorm * ls.iNorm;
   double err  = errO;
@@ -278,7 +278,7 @@ void cgrad_s(FSILS_lhsType& lhs, FSILS_subLsType& ls, const Vector<double>& K, V
     omp_la::omp_sum_s(nNo, alpha, X, P);
     omp_la::omp_sum_s(nNo, -alpha, R, KP);
 
-    err = norm::fsi_ls_norms(mynNo, lhs.commu, R);
+    err = fsils_norm::fsi_ls_norms(mynNo, lhs.commu, R);
     err = err * err;
 
     omp_la::omp_sum_s(nNo, errO/err, P, R);
