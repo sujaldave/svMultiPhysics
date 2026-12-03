@@ -957,6 +957,7 @@ class PrecomputedSolutionParameters: public ParameterLists
 
     Parameter<std::string> field_name;
     Parameter<std::string> file_path;
+    Parameter<bool> periodic;
     Parameter<double> time_step;
     Parameter<bool> use_precomputed_solution;
 };
@@ -1769,6 +1770,95 @@ class ContactParameters : public ParameterLists
     Parameter<double> penalty_constant;
 };
 
+//----------------------
+// LineSearchParameters
+//----------------------
+/// @brief Parameters of the line search shortening the increments of the
+/// nonlinear iterations of an equation.
+///
+/// The line search is enabled by the presence of the XML element and disabled
+/// by its absence.
+///
+/// XML element: \code {.xml}
+/// <Line_search>
+///   <Minimum_decrease> 1.0e-4 </Minimum_decrease>
+///   <Step_reduction_factor> 0.5 </Step_reduction_factor>
+///   <Minimum_step_length> 0.015625 </Minimum_step_length>
+///   <Verbose> false </Verbose>
+/// </Line_search>
+/// \endcode
+//
+class LineSearchParameters : public ParameterLists
+{
+  public:
+    LineSearchParameters();
+
+    static const std::string xml_element_name_;
+
+    bool defined() const { return value_set; };
+    void set_values(tinyxml2::XMLElement* xml_elem);
+    void print_parameters();
+
+    /// @brief Decrease of the residual norm that a step length must achieve to
+    /// be accepted, as a fraction of the norm it starts from per unit step
+    /// length. Any value small enough accepts every step that decreases the
+    /// residual.
+    Parameter<double> minimum_decrease;
+
+    /// @brief Factor by which a rejected step length is multiplied.
+    Parameter<double> step_reduction_factor;
+
+    /// @brief Shortest step length that is tried. It is applied without being
+    /// measured, since there is no shorter one to fall back on.
+    Parameter<double> minimum_step_length;
+
+    /// @brief Report the step lengths that are rejected and accepted.
+    Parameter<bool> verbose;
+
+    bool value_set = false;
+};
+
+//----------------------------
+// AdaptiveTimeStepParameters
+//----------------------------
+/// @brief Parameters of the adaptive time step of a simulation.
+///
+/// The time step is adapted between steps when the XML element is present
+/// and fixed when it is absent. Within it, Maximum_time_step has to be given;
+/// Minimum_time_step and Maximum_growth_factor are optional.
+///
+/// XML element: \code {.xml}
+/// <Adaptive_time_step>
+///   <Maximum_time_step> 100.0 </Maximum_time_step>
+///   <Minimum_time_step> 1.0e-4 </Minimum_time_step>
+///   <Maximum_growth_factor> 10.0 </Maximum_growth_factor>
+/// </Adaptive_time_step>
+/// \endcode
+//
+class AdaptiveTimeStepParameters : public ParameterLists
+{
+  public:
+    AdaptiveTimeStepParameters();
+
+    static const std::string xml_element_name_;
+
+    bool defined() const { return value_set; };
+    void set_values(tinyxml2::XMLElement* xml_elem);
+    void print_parameters();
+
+    /// @brief Largest time step the adaptation may reach.
+    Parameter<double> maximum_time_step;
+
+    /// @brief Smallest time step the adaptation may reach.
+    Parameter<double> minimum_time_step;
+
+    /// @brief Largest ratio of a time step to the one before it. Does not
+    /// limit shrinking.
+    Parameter<double> maximum_growth_factor;
+
+    bool value_set = false;
+};
+
 /// @brief The EquationParameters class stores parameters for the 'Add_equation'
 /// XML element used to specify an equation to be solved (e.g. fluid).
 ///
@@ -1814,6 +1904,7 @@ class EquationParameters : public ParameterLists
     Parameter<double> penalty_parameter;
     Parameter<double> poisson_ratio;
     Parameter<bool> prestress;
+    Parameter<bool> prestrain;
 
     Parameter<double> source_term;
     Parameter<double> tolerance;
@@ -1843,6 +1934,8 @@ class EquationParameters : public ParameterLists
     std::vector<DomainParameters*> domains;
 
     LinearSolverParameters linear_solver;
+
+    LineSearchParameters line_search;
 
     std::vector<OutputParameters*> outputs;
 
@@ -1890,6 +1983,8 @@ class GeneralSimulationParameters : public ParameterLists
     void set_values(tinyxml2::XMLElement* xml_element, bool from_external_xml = false);
 
     std::string xml_element_name;
+
+    AdaptiveTimeStepParameters adaptive_time_step;
 
     Parameter<bool> check_ien_order;
     Parameter<bool> continue_previous_simulation;
@@ -2004,6 +2099,7 @@ class MeshParameters : public ParameterLists
     Parameter<std::string> mesh_file_path;
     Parameter<double> mesh_scale_factor;
     Parameter<std::string> prestress_file_path;
+    Parameter<std::string> prestrain_file_path;
 
     Parameter<bool> set_mesh_as_fibers;
     Parameter<bool> set_mesh_as_shell;
