@@ -18,6 +18,7 @@
 #include "mpi.h"
 #include <time.h>
 #include <numeric>
+#include <memory>
 
 // Theuchos includes
 #include "Teuchos_RCP.hpp"
@@ -79,6 +80,7 @@ using Tpetra_BlockCrsMatrix = Tpetra::BlockCrsMatrix<Scalar_d, LO, GO, Node>;
 using Tpetra_MultiVector    = Tpetra::MultiVector<Scalar_d, LO, GO, Node>; 
 using Tpetra_Vector         = Tpetra::Vector<Scalar_d, LO, GO, Node>;
 using Tpetra_Import         = Tpetra::Import<LO, GO, Node>;
+using Tpetra_Export         = Tpetra::Export<LO, GO, Node>;
 using Tpetra_CrsGraph       = Tpetra::CrsGraph<LO, GO, Node>;
 using Tpetra_Operator       = Tpetra::Operator<Scalar_d, LO, GO, Node>;
 
@@ -115,9 +117,19 @@ using MueLu_Preconditioner = Tpetra_Operator;
 #define TRILINOS_RILUK1_PRECONDITIONER 707
 #define TRILINOS_ML_PRECONDITIONER 708
 
+namespace trilinos_assembly {
+class Topology;
+class Assembler;
+}
+
 /// @brief Initialize all Epetra types we need separate from Fortran
 struct Trilinos
 {
+  // Maps, graphs and communication plans, kept until the matrix layout changes
+  std::shared_ptr<trilinos_assembly::Topology> topology;
+  // Reusable storage that element matrices are added into
+  std::shared_ptr<trilinos_assembly::Assembler> assembler;
+
   Teuchos::RCP<const Tpetra_Map> Map;
   Teuchos::RCP<const Tpetra_Map> ghostMap;
   Teuchos::RCP<Tpetra_MultiVector> F;

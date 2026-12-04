@@ -204,6 +204,7 @@ set(CSRCS
   FsilsLinearAlgebra.h FsilsLinearAlgebra.cpp
   PetscLinearAlgebra.h PetscLinearAlgebra.cpp
   TrilinosLinearAlgebra.h TrilinosLinearAlgebra.cpp
+  TrilinosAssembly.h TrilinosAssembly.cpp
   Tensor4.h Tensor4.cpp
   Vector.h Vector.cpp
   FourierInterpolation.cpp

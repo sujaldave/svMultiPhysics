@@ -13,8 +13,12 @@
 */
 
 #include "trilinos_impl.h"
+#include "TrilinosAssembly.h"
 #include "ComMod.h"
 #define NOOUTPUT
+
+// The variables below describe the equation being assembled or solved. All
+// equations share them, so trilinos_lhs_create() sets them on every call.
 
 /// Nodal degrees of freedom
 int dof;
@@ -25,24 +29,10 @@ int ghostAndLocalNodes;
 /// Nodes owned by processor
 int localNodes;
 
-/// Converts local proc column indices to global indices to be inserted
-std::vector<int> globalColInd;
-
 /// Converts local indices to global indices in unsorted ghost node order
 std::vector<int> localToGlobalUnsorted;
 
-/// Stores number of nonzeros per row for the topology
-std::vector<int> nnzPerRow;
-
 std::vector<int> localToGlobalSorted;
-
-/// Stores the global node number of local node a in a Dof-based row
-std::vector<GO> globalDofGIDs;
-
-std::vector<GO> globalGhostDofGIDs;
-
-/// Stores number of nonzeros per row for CSR topology including Dofs
-std::vector<size_t> nnzPerDofRow;
 
 int timecount = 0;
 
@@ -121,196 +111,68 @@ void trilinos_lhs_create(const Teuchos::RCP<Trilinos> &trilinos_, const int numG
   std::cout << msg_prefix << "cpp_index: " << cpp_index << std::endl;
   #endif
 
-  int indexBase = 1; //0 based indexing for C/C++ / 1 for Fortran
-  if (cpp_index == 1) {
-    indexBase = 0; 
+  if (cpp_index != 1) {
+    throw std::runtime_error("[trilinos_lhs_create] Only 0-based (C++) indices are supported.");
   }
 
   dof = Dof; //constant size dof blocks
   ghostAndLocalNodes = numGhostAndLocalNodes;
   localNodes = numLocalNodes;
+  localToGlobalSorted.assign(ltgSorted.data(), ltgSorted.data() + numGhostAndLocalNodes);
+  localToGlobalUnsorted.assign(ltgUnsorted.data(), ltgUnsorted.data() + numGhostAndLocalNodes);
 
-  trilinos_->comm = Tpetra::getDefaultComm();
+  if (trilinos_->comm == Teuchos::null) {
+    trilinos_->comm = Tpetra::getDefaultComm();
+  }
+  if (!trilinos_->topology) {
+    trilinos_->topology = std::make_shared<trilinos_assembly::Topology>();
+    trilinos_->assembler = std::make_shared<trilinos_assembly::Assembler>();
+  }
+
+  // Maps, graphs and communication plans are built only when the matrix
+  // layout changes (first call or remeshing), not every Newton iteration.
+  const bool rebuilt = trilinos_->topology->ensure(trilinos_->comm, numLocalNodes, numGhostAndLocalNodes,
+      nnz, ltgSorted, ltgUnsorted, rowPtr, colInd, Dof);
 
   #ifdef debug_trilinos_lhs_create
-  std::cout <<  msg_prefix << "indexBase: " << indexBase << std::endl;
-  std::cout << msg_prefix << "dof: " << dof << std::endl;
-  std::cout << msg_prefix << "ghostAndLocalNodes: " << ghostAndLocalNodes << std::endl;
-  std::cout << msg_prefix << "localNodes: " << localNodes << std::endl;
-  std::cout << msg_prefix << "localToGlobalSorted.size(): " << localToGlobalSorted.size() << std::endl;
+  std::cout << msg_prefix << "topology rebuilt: " << rebuilt << std::endl;
   #endif
 
-  // The variables need to be reset at every non-linear iterations
-  // Tpetra is more strict then Epetra in graph allocation and once 
-  // created does not allow any changes unless destroyed and reallocated
-  localToGlobalSorted.clear(); 
-  localToGlobalUnsorted.clear();
-  globalColInd.clear();
+  if (rebuilt || trilinos_->F == Teuchos::null) {
+    const auto& topology = *trilinos_->topology;
+    trilinos_->Map = topology.map();
+    trilinos_->ghostMap = topology.ghost_map();
+    trilinos_->K_graph = topology.owned_graph();
+    trilinos_->Importer = topology.importer();
 
-  globalDofGIDs.clear();
-  globalGhostDofGIDs.clear();
-  
+    trilinos_->F = Teuchos::rcp(new Tpetra_MultiVector(trilinos_->Map, 1));
+    trilinos_->ghostF = Teuchos::rcp(new Tpetra_MultiVector(trilinos_->ghostMap, 1));
+    trilinos_->X = Teuchos::rcp(new Tpetra_Vector(trilinos_->Map));
+    trilinos_->ghostX = Teuchos::rcp(new Tpetra_Vector(trilinos_->ghostMap));
+    trilinos_->bdryPressureLoadVec_list.clear();
+    trilinos_->bdryFlowrateDerivativeVec_list.clear();
+  }
 
-  // allocate memory for vectors
-  localToGlobalSorted.reserve(numGhostAndLocalNodes);
-  localToGlobalUnsorted.reserve(numGhostAndLocalNodes);
-  globalColInd.reserve(nnz);
-
-  globalDofGIDs.reserve(numGhostAndLocalNodes * dof);
-  globalGhostDofGIDs.reserve(numGhostAndLocalNodes * dof); 
-
-  nnzPerRow.clear (); // for fsils assembly
-  nnzPerRow.reserve(numGhostAndLocalNodes);
-
-  // Define localtoglobal to be used for unqiue partition map
-  //only take ltgSorted(1:numLocalNodes) since those are owned by the processor
-  //
-  for (unsigned i = 0; i < numLocalNodes; ++i)
-  {
-    // any nodes following are ghost nodes so that subset
-    for (int d = 0; d < dof; ++d)
-    {
-      globalDofGIDs.emplace_back(ltgSorted[i] * dof + d);
+  // The two boundary vectors of each coupled Neumann boundary condition
+  if (static_cast<int>(trilinos_->bdryPressureLoadVec_list.size()) != numCoupledNeumannBC) {
+    trilinos_->bdryPressureLoadVec_list.clear();
+    trilinos_->bdryFlowrateDerivativeVec_list.clear();
+    for (int i = 0; i < numCoupledNeumannBC; ++i) {
+      trilinos_->bdryPressureLoadVec_list.push_back(Teuchos::rcp(new Tpetra_MultiVector(trilinos_->Map, 1)));
+      trilinos_->bdryFlowrateDerivativeVec_list.push_back(Teuchos::rcp(new Tpetra_MultiVector(trilinos_->Map, 1)));
     }
   }
-
-  for (unsigned i = 0; i < numGhostAndLocalNodes; ++i)
-  {
-    localToGlobalSorted.emplace_back(ltgSorted[i]);
-    localToGlobalUnsorted.emplace_back(ltgUnsorted[i]);
-    for (int d = 0; d < dof; ++d)
-    {
-      globalGhostDofGIDs.emplace_back(ltgSorted[i] * dof + d);
-    }
-    nnzPerRow.emplace_back(rowPtr[i+1] - rowPtr[i]);
+  for (auto& vec : trilinos_->bdryPressureLoadVec_list) {
+    vec->putScalar(0.0);
   }
-
-  /*
-    Creating a Map for the local nodes owned by the processor
-  */
-  // Create the Tpetra Map (DoF-wise map)
-  trilinos_->Map = Teuchos::rcp(new Tpetra_Map(
-    Teuchos::OrdinalTraits<Tpetra::global_size_t>::invalid(),
-    Teuchos::arrayView(globalDofGIDs.data(), globalDofGIDs.size()), indexBase, trilinos_->comm));
-  /*
-    Creating a Map for the local nodes owned and shared by the processor
-  */
-  // Create the ghost map — include owned + ghost GIDs
-  trilinos_->ghostMap = Teuchos::rcp(new Tpetra_Map(
-    Teuchos::OrdinalTraits<Tpetra::global_size_t>::invalid(),
-    Teuchos::arrayView(globalGhostDofGIDs.data(), globalGhostDofGIDs.size()), indexBase, trilinos_->comm));
-
-  /*
-    Graph construction  
-  */
-  // Calculate nnzPerDofRow to pass into graph constructor
-  std::unordered_map<GO, size_t> gidToUnsortedIndex;
-  gidToUnsortedIndex.reserve(ltgUnsorted.size());
-  for (size_t i = 0; i < ltgUnsorted.size(); ++i)
-    gidToUnsortedIndex[ltgUnsorted[i]] = i;
-
-  const LO numLocalDofs = trilinos_->Map->getLocalNumElements();
-  nnzPerDofRow.clear();
-  nnzPerDofRow.reserve(numLocalDofs);
-
-  for (LO lid = 0; lid < numLocalDofs; ++lid)
-  {
-    GO dofGid = trilinos_->Map->getGlobalElement(lid);
-    GO nodeGid = dofGid / dof; 
-    int d = dofGid % dof;
-
-    auto it = gidToUnsortedIndex.find(nodeGid);
-    if (it == gidToUnsortedIndex.end())
-    {
-      std::cerr << "[ERROR] nodeGid " << nodeGid << " not found in ltgUnsorted\n";
-      continue;
-    }
-
-    size_t unsortedIdx = it->second;
-    int numNodeCols = rowPtr[unsortedIdx + 1] - rowPtr[unsortedIdx];
-    nnzPerDofRow.emplace_back(numNodeCols * dof);
+  for (auto& vec : trilinos_->bdryFlowrateDerivativeVec_list) {
+    vec->putScalar(0.0);
   }
+  trilinos_->F->putScalar(0.0);
+  trilinos_->X->putScalar(0.0);
 
-  // Construct graph based on nnz per row
-  //
-  trilinos_->K_graph = Teuchos::rcp(new Tpetra_CrsGraph(trilinos_->Map, nnzPerDofRow));
-
-  unsigned nnzCount = 0; //cumulate count of block nnz per rows
-
-  // Use unsortedltg to map local col ind to global indices
-  //
-  if (globalColInd.size() != nnz) { // only if nnz changed
-    globalColInd.clear(); // destroy
-    for (unsigned i = 0; i < nnz; ++i) {
-      // Convert to global indexing subtract 1 for fortran vs C array indexing
-      globalColInd.emplace_back(ltgUnsorted[colInd[i] - indexBase]);
-    }
-  } 
-  
-  //loop over block rows owned by current proc using localToGlobal index pointer
-  for (size_t i = 0; i < numGhostAndLocalNodes; ++i) {
-      GO nodeGID = ltgUnsorted[i];
-      int numEntries = rowPtr[i+1] - rowPtr[i];
-
-      for (int d = 0; d < dof; ++d) {
-          GO rowGID = nodeGID * dof + d;
-          std::vector<GO> rowCols(numEntries*dof);
-
-          for (int j = 0; j < numEntries; ++j) {
-              GO colNode = globalColInd[nnzCount + j];
-              for (int col_d = 0; col_d < dof; ++col_d)
-                  rowCols[j*dof + col_d] = colNode * dof + col_d;
-          }
-
-          trilinos_->K_graph->insertGlobalIndices(rowGID, rowCols);
-      }
-      nnzCount += numEntries;
-  }
-
-  // by end of iterations nnzCount should equal nnz-otherwise there is an error
-  // Dofs are not counted in nnzCount, so we do not multiply by dof
-  if (nnzCount != nnz)
-  {
-    std::cout << "Number of Entries Entered in Graph does not equal nnz " << std::endl;
-    exit(1);
-  }
-
-  //check if trilinos methods are successful
-  trilinos_->K_graph->fillComplete();
-  if (!trilinos_->K_graph->isFillComplete())
-  {
-    std::cout << "ERROR: fillComplete() did not succeed on Graph" << std::endl;
-    exit(1);
-  }
-
-  // --- Create block finite element matrix from graph with fillcomplete ------
-  // construct matrix from filled graph
-  trilinos_->K = Teuchos::rcp(new Tpetra_CrsMatrix(trilinos_->K_graph));
-
-  //construct RHS force vector F topology
-  trilinos_->F = Teuchos::rcp(new Tpetra_MultiVector(trilinos_->Map, 1));
-
-  //construct RHS force vector ghostF topology
-  trilinos_->ghostF = Teuchos::rcp(new Tpetra_MultiVector(trilinos_->ghostMap, 1));
-
-  // Construct the two boundary vectors of each coupled Neumann boundary condition
-  trilinos_->bdryPressureLoadVec_list.clear();
-  trilinos_->bdryFlowrateDerivativeVec_list.clear();
-  for (int i = 0; i < numCoupledNeumannBC; ++i)
-  {
-    trilinos_->bdryPressureLoadVec_list.push_back(Teuchos::rcp(new Tpetra_MultiVector(trilinos_->Map, 1)));
-    trilinos_->bdryFlowrateDerivativeVec_list.push_back(Teuchos::rcp(new Tpetra_MultiVector(trilinos_->Map, 1)));
-  }
-
-  // Initialize solution vector which is unique and does not include the ghost
-  // indices using the unique map
-  trilinos_->X = Teuchos::rcp(new Tpetra_Vector(trilinos_->Map));
-
-  //initialize vector which will import the ghost nodes using the ghost map
-  trilinos_->ghostX = Teuchos::rcp(new Tpetra_Vector(trilinos_->ghostMap));
-
-  //Create importer of the two maps
-  trilinos_->Importer = Teuchos::rcp(new Tpetra_Import(trilinos_->Map, trilinos_->ghostMap));
+  // Zero the matrix values and the overlap right-hand side for this assembly.
+  trilinos_->assembler->begin(*trilinos_->topology, *trilinos_->ghostF);
 
 } // trilinos_lhs_create_
 
@@ -338,55 +200,10 @@ void trilinos_doassem_(const Teuchos::RCP<Trilinos> &trilinos_, int &numNodesPer
   std::cout << "[trilinos_doassem_] numNodesPerElement: " << numNodesPerElement << std::endl;
   #endif
 
-  //dof values per global ID in the force vector
-  int numValuesPerID = dof;
-
-  //converts eqN in local proc values to global values
-  std::vector<int> localToGlobal(numNodesPerElement);
-
-  for (int i = 0; i < numNodesPerElement; ++i)
-    localToGlobal[i] = localToGlobalUnsorted[eqN[i]];
-
-  //loop over local nodes on the element
-  for (int a = 0; a < numNodesPerElement; ++a)
-  {
-    // Sum into contributions from element node-global assemble 
-    // we assemble owned and ghost nodes (to be assembled across 
-    // processors later)
-    GO globalRow = localToGlobal[a] * dof; // first dof of node a
-    
-    // Sum into each DoF for vector F
-    for (int d = 0; d < dof; ++d)
-    {
-      trilinos_->ghostF->sumIntoGlobalValue(globalRow + d, 0, lR[a * dof + d]);
-    }
-    
-    // For the matrix K update:
-    // For each node b connected to node a, insert the block values
-    for (int b = 0; b < numNodesPerElement; ++b)
-    {
-      // The global column base for node b (all its dofs)
-      GO colBase = localToGlobal[b] * dof;
-
-      // We need to build row indices and values for each DoF row of node a
-      for (int i = 0; i < dof; ++i)
-      {
-        GO globalRowK = globalRow + i;
-
-        std::vector<GO> cols(dof);
-        std::vector<Scalar_d> vals(dof);
-
-        for (int j = 0; j < dof; ++j)
-        {
-          cols[j] = colBase + j;
-          // 'a' and 'b' have to be inverted since lK.data() order them in a transpose way
-          vals[j] = lK[b * dof * dof * numNodesPerElement + a * dof * dof + i * dof + j];
-        }
-        // sumIntoGlobalValues performs local to processor assembly 
-        trilinos_->K->sumIntoGlobalValues(globalRowK, dof, vals.data(), cols.data());
-      }
-    }
-  }
+  // Adds into the overlap matrix and right-hand side fetched by
+  // trilinos_lhs_create(); rows of ghost nodes are summed with their owning
+  // process in trilinos_solve_().
+  trilinos_->assembler->add_element(numNodesPerElement, eqN, lK, lR);
 } // trilinos_doassem_
 
 // ----------------------------------------------------------------------------
@@ -417,43 +234,11 @@ void trilinos_global_solve_(const Teuchos::RCP<Trilinos> &trilinos_, const doubl
         double &solverTime, double &dB, bool &converged, int &lsType,
         double &relTol, int &maxIters, int &kspace, int &precondType)
 {
-  int nnzCount = 0; //cumulate count of block nnz per rows
-  int count = 0;
-  int numValuesPerID = dof; //dof values per id pointer to dof
-  std::vector<Scalar_d> values(dof); // holds local matrix entries
-  std::vector<GO> colGIDK(dof); // holds global column indices for K
+  // Val holds this process's contributions only, so shared rows are summed
+  // over processes in trilinos_solve_(). RHS is already communicated and
+  // replaces the right-hand side.
+  trilinos_->assembler->add_nodal_csr(Val, RHS);
 
-  // loop over block rows owned by current proc using localToGlobal index pointer
-  //
-  for (int i = 0; i < ghostAndLocalNodes; ++i) {
-    int numEntries = nnzPerRow[i]; //block per of entries per row
-    const GO rowGID = localToGlobalUnsorted[i];
-    const GO* colGIDs = &globalColInd[nnzCount];
-
-    // Copy RHS values into ghostF 
-    for (int j = 0; j < dof; ++j) {
-        trilinos_->ghostF->replaceGlobalValue(rowGID * dof + j, 0, RHS[i * dof + j]);
-    }
-    // Tpetra assembly from FSILS assembly
-    for (int j = 0; j < numEntries; ++j) {
-      for (int l = 0; l < dof; ++l) { //loop over dof for bool to contruct
-        GO rowGIDK = rowGID * dof + l; // global row index for K
-        for (int m = 0; m < dof; ++m) {
-          colGIDK[m] = colGIDs[j] * dof + m;
-          values[m] = Val[count*dof*dof + l*dof + m];
-        }
-        // even though Val contains already assembled values we use sumIntoGlobalValues
-        // because Tpetra can only store rows owned by the process and NOT ghost rows
-        // when assemblying with FillComplete across processors missing contributions happens.
-        // In this way we ensure all contributions are accounted for across processors, 
-        // without duplicating contributions.
-        trilinos_->K->sumIntoGlobalValues(rowGIDK, dof, values.data(), colGIDK.data());
-      }
-      count++;
-    }
-
-    nnzCount += numEntries;
-  }
   // Call solver code which assembles K and F for shared processors
   bool flagFassem = false;
 
@@ -504,15 +289,14 @@ void trilinos_solve_(const Teuchos::RCP<Trilinos> &trilinos_, double *x, const d
   // routine will sum in contributions from elements on shared nodes amongst
   // processors
   //
-  trilinos_->K->fillComplete();
+  trilinos_->K = trilinos_->assembler->finish();
 
+  const auto& exporter = *trilinos_->topology->exporter();
   if (flagFassem) {
-    Tpetra::Export exporter(trilinos_->ghostF->getMap(), trilinos_->F->getMap());
     trilinos_->F->doExport(*trilinos_->ghostF, exporter, Tpetra::ADD);
   } else { // RHS when using fsils assembly is already assembled and communicated
            // correctly among processors. REPLACE allows to create the correct
            // RHS vector of owned nodes only (no ghosts nodes)
-    Tpetra::Export exporter(trilinos_->ghostF->getMap(), trilinos_->F->getMap());
     trilinos_->F->doExport(*trilinos_->ghostF, exporter, Tpetra::REPLACE);
   }
 
@@ -842,20 +626,15 @@ void checkDiagonalIsZero(const Teuchos::RCP<Trilinos> &trilinos_)
  */
 void constructJacobiScaling(const Teuchos::RCP<Trilinos> &trilinos_, const double *dirW, Tpetra_Vector& diagonal)
 {
-  Teuchos::RCP<const Tpetra_Map> map = diagonal.getMap();
-
-  // Set Dirichlet weights
-  for (int i = 0; i < localNodes; ++i) {
-    for (int j = 0; j < dof; ++j) {
-      GO gid = localToGlobalSorted[i] * dof + j;
-      if (map->isNodeGlobalElement(gid)) {
-        size_t lid = map->getLocalElement(gid);
-        diagonal.replaceLocalValue(lid, dirW[i * dof + j]);
-      } else {
-        std::cerr << "[ERROR] Setting Dirichlet diagonal scaling value failed at GID " 
-                  << gid << std::endl;
-        exit(1);
-      }
+  // Set Dirichlet weights. The owned map lists the owned nodes in linear
+  // solver order with dof rows each, so the local row of (i, j) is i*dof + j.
+  {
+    auto weights = diagonal.getLocalViewHost(Tpetra::Access::OverwriteAll);
+    if (weights.extent(0) != static_cast<size_t>(localNodes) * dof) {
+      throw std::runtime_error("[constructJacobiScaling] Unexpected size of the owned map.");
+    }
+    for (size_t lid = 0; lid < weights.extent(0); ++lid) {
+      weights(lid, 0) = dirW[lid];
     }
   }
 
@@ -1041,6 +820,11 @@ class TrilinosLinearAlgebra::TrilinosImpl {
   
   private:
     Teuchos::RCP<Trilinos> trilinos_;
+
+    /// @brief Whether this equation counts in kokkos_users_.
+    bool kokkos_user_ = false;
+    /// @brief Number of equations that use Kokkos.
+    static inline int kokkos_users_ = 0;
 };
 
 /// @brief Allocate Trilinos arrays.
@@ -1187,8 +971,12 @@ void TrilinosLinearAlgebra::TrilinosImpl::initialize(ComMod& com_mod)
   std::cout << "[TrilinosImpl.initialize] com_mod.tnNo: " << com_mod.tnNo << std::endl;
   #endif
 
-  if (!Kokkos::is_initialized()) {
-    Kokkos::initialize();
+  if (!kokkos_user_) {
+    if (!Kokkos::is_initialized()) {
+      Kokkos::initialize();
+    }
+    kokkos_user_ = true;
+    ++kokkos_users_;
   }
 
   ltg_.resize(com_mod.tnNo);
@@ -1198,10 +986,26 @@ void TrilinosLinearAlgebra::TrilinosImpl::initialize(ComMod& com_mod)
   }
 }
 
+/// @brief Release the Trilinos objects of this equation, and finalize Kokkos
+/// once no equation uses it any more.
+///
+/// Each equation has its own TrilinosImpl and all of them are finalized, so
+/// Kokkos must outlive every equation's Tpetra objects.
 void TrilinosLinearAlgebra::TrilinosImpl::finalize()
 {
-  if (Kokkos::is_initialized())
-  {
+  if (trilinos_->assembler) {
+    trilinos_->assembler->clear();
+  }
+  if (trilinos_->topology) {
+    trilinos_->topology->clear();
+  }
+  trilinos_ = Teuchos::rcp(new Trilinos());
+
+  if (!kokkos_user_) {
+    return;
+  }
+  kokkos_user_ = false;
+  if (--kokkos_users_ == 0 && Kokkos::is_initialized()) {
     Kokkos::finalize();
   }
 }
