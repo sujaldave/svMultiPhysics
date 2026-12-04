@@ -3,6 +3,7 @@
 
 #include "thermal/heatf.h"
 
+#include "LinearAlgebra.h"
 #include "all_fun.h"
 #include "lhsa.h"
 #include "mat_fun.h"
@@ -44,6 +45,10 @@ void b_heatf(ComMod& com_mod, const int eNoN, const double w, const Vector<doubl
 
 void construct_heatf(ComMod& com_mod, const mshType& lM, const SolutionStates& solutions)
 {
+  if (com_mod.eq[com_mod.cEq].linear_algebra->assemble_volume(com_mod, lM, solutions, consts::EquationType::phys_heatF)) {
+    return;
+  }
+
   const auto& Ag = solutions.intermediate.get_acceleration();
   const auto& Yg = solutions.intermediate.get_velocity();
   #define n_debug_construct_heatf 

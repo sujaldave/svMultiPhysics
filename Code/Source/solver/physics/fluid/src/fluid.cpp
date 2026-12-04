@@ -3,6 +3,7 @@
 
 #include "fluid/fluid.h"
 
+#include "LinearAlgebra.h"
 #include "all_fun.h"
 #include "consts.h"
 #include "fs.h"
@@ -480,6 +481,10 @@ void bw_fluid_3d(ComMod& com_mod, const int eNoNw, const int eNoNq, const double
 //
 void construct_fluid(ComMod& com_mod, const mshType& lM, const SolutionStates& solutions)
 {
+  if (com_mod.eq[com_mod.cEq].linear_algebra->assemble_volume(com_mod, lM, solutions, consts::EquationType::phys_fluid)) {
+    return;
+  }
+
   const auto& Ag = solutions.intermediate.get_acceleration();
   const auto& Yg = solutions.intermediate.get_velocity();
   #define n_debug_construct_fluid

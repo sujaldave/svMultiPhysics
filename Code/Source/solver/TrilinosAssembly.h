@@ -82,6 +82,11 @@ class Topology {
     /// @brief Position in the overlap vector of component comp of local node.
     LO rhs_lid(int node, int comp) const { return rhs_lids_[node * dof_ + comp]; }
 
+    /// @brief All entry offsets (nnz * dof * dof) and overlap vector positions
+    /// (num_nodes * dof), for copying to a device.
+    const std::vector<LO>& entry_offset_table() const { return entry_offsets_; }
+    const std::vector<LO>& rhs_lid_table() const { return rhs_lids_; }
+
     /// @brief True if no row is shared with another process, so the overlap
     /// matrix is the linear system matrix.
     bool overlap_is_owned() const { return overlap_is_owned_; }
@@ -128,8 +133,8 @@ class Topology {
 /// shared rows into the owned linear system matrix.
 ///
 /// One assembly is begin(), any number of add_element() calls, then finish().
-/// begin() zeroes the values and fetches the local views once, so
-/// add_element() does no allocation, hashing or Tpetra call.
+/// begin() zeroes the values. The host views are fetched once, on the first
+/// add_element(), so add_element() does no allocation, hashing or Tpetra call.
 class Assembler {
   public:
     Assembler();
@@ -144,6 +149,19 @@ class Assembler {
     /// @brief Add a matrix already assembled in the nodal CSR layout
     /// (Val of size dof*dof x nnz) and replace the right-hand side by R (dof x num_nodes).
     void add_nodal_csr(const double* Val, const double* R);
+
+    /// @brief Device views of the overlap matrix values and right-hand side,
+    /// for element kernels. The host views used by add_element() are released
+    /// first and fetched again by the next add_element() call, so host and
+    /// device contributions can be mixed in any order. The caller must drop
+    /// the returned views before the next host call.
+    struct DeviceTarget {
+      Tpetra_CrsMatrix::local_matrix_device_type::values_type values;
+      Tpetra_MultiVector::dual_view_type::t_dev rhs;
+    };
+    DeviceTarget device_target();
+
+    const Topology& topology() const { return *topology_; }
 
     /// @brief Release the local views and return the owned linear system matrix,
     /// with the contributions of shared rows summed over processes.
@@ -161,7 +179,11 @@ class Assembler {
     Teuchos::RCP<Tpetra_CrsMatrix> overlap_matrix_;
     Teuchos::RCP<Tpetra_CrsMatrix> owned_matrix_;
     std::unique_ptr<NumericValueExport> numeric_export_;
+    Tpetra_MultiVector* overlap_rhs_ = nullptr;
 
+    void acquire_host_views();
+    void release_host_views();
+    bool host_views_ = false;
     Tpetra_CrsMatrix::local_matrix_host_type::values_type values_;
     Tpetra_MultiVector::host_view_type rhs_;
 };

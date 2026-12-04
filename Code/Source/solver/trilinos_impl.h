@@ -121,6 +121,9 @@ namespace trilinos_assembly {
 class Topology;
 class Assembler;
 }
+namespace trilinos_kokkos {
+class Cache;
+}
 
 /// @brief Initialize all Epetra types we need separate from Fortran
 struct Trilinos
@@ -129,6 +132,8 @@ struct Trilinos
   std::shared_ptr<trilinos_assembly::Topology> topology;
   // Reusable storage that element matrices are added into
   std::shared_ptr<trilinos_assembly::Assembler> assembler;
+  /// @brief Device data of the Kokkos element kernels.
+  std::shared_ptr<trilinos_kokkos::Cache> kokkos_cache;
 
   Teuchos::RCP<const Tpetra_Map> Map;
   Teuchos::RCP<const Tpetra_Map> ghostMap;

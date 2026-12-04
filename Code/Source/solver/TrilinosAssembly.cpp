@@ -354,18 +354,43 @@ void Assembler::begin(const Topology& topology, Tpetra_MultiVector& overlap_rhs)
     generation_ = topology.generation();
   }
 
+  release_host_views();
   Kokkos::deep_copy(overlap_matrix_->getLocalMatrixDevice().values, 0.0);
   overlap_rhs.putScalar(0.0);
-
-  values_ = overlap_matrix_->getLocalMatrixHost().values;
-  rhs_ = overlap_rhs.getLocalViewHost(Tpetra::Access::ReadWrite);
+  overlap_rhs_ = &overlap_rhs;
   active_ = true;
+}
+
+void Assembler::acquire_host_views()
+{
+  values_ = overlap_matrix_->getLocalMatrixHost().values;
+  rhs_ = overlap_rhs_->getLocalViewHost(Tpetra::Access::ReadWrite);
+  host_views_ = true;
+}
+
+void Assembler::release_host_views()
+{
+  values_ = decltype(values_)();
+  rhs_ = decltype(rhs_)();
+  host_views_ = false;
+}
+
+Assembler::DeviceTarget Assembler::device_target()
+{
+  if (!active_) {
+    throw std::runtime_error("[trilinos_assembly::Assembler] device_target() called outside begin()/finish().");
+  }
+  release_host_views();
+  return {overlap_matrix_->getLocalMatrixDevice().values, overlap_rhs_->getLocalViewDevice(Tpetra::Access::ReadWrite)};
 }
 
 void Assembler::add_element(int num_elem_nodes, const int* eqN, const double* lK, const double* lR)
 {
   if (!active_) {
     throw std::runtime_error("[trilinos_assembly::Assembler] add_element() called outside begin()/finish().");
+  }
+  if (!host_views_) {
+    acquire_host_views();
   }
   const Topology& topo = *topology_;
   const int dof = topo.dof();
@@ -403,6 +428,9 @@ void Assembler::add_nodal_csr(const double* Val, const double* R)
   if (!active_) {
     throw std::runtime_error("[trilinos_assembly::Assembler] add_nodal_csr() called outside begin()/finish().");
   }
+  if (!host_views_) {
+    acquire_host_views();
+  }
   const Topology& topo = *topology_;
   const int dof = topo.dof();
   const int dd = dof * dof;
@@ -427,8 +455,8 @@ Teuchos::RCP<Tpetra_CrsMatrix> Assembler::finish()
   if (!active_) {
     throw std::runtime_error("[trilinos_assembly::Assembler] finish() called without begin().");
   }
-  values_ = decltype(values_)();
-  rhs_ = decltype(rhs_)();
+  release_host_views();
+  overlap_rhs_ = nullptr;
   active_ = false;
 
   const Topology& topo = *topology_;
@@ -450,8 +478,8 @@ Teuchos::RCP<Tpetra_CrsMatrix> Assembler::finish()
 
 void Assembler::clear()
 {
-  values_ = decltype(values_)();
-  rhs_ = decltype(rhs_)();
+  release_host_views();
+  overlap_rhs_ = nullptr;
   active_ = false;
   numeric_export_.reset();
   overlap_matrix_ = Teuchos::null;

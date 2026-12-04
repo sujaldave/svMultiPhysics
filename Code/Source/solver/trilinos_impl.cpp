@@ -14,6 +14,7 @@
 
 #include "trilinos_impl.h"
 #include "TrilinosAssembly.h"
+#include "TrilinosKokkosAssembly.h"
 #include "ComMod.h"
 #define NOOUTPUT
 
@@ -800,6 +801,8 @@ class TrilinosLinearAlgebra::TrilinosImpl {
     void alloc(ComMod& com_mod, eqType& lEq);
     void assemble(ComMod& com_mod, const int num_elem_nodes, const Vector<int>& eqN,
         const Array3<double>& lK, const Array<double>& lR);
+    bool assemble_volume(ComMod& com_mod, const mshType& lM, const SolutionStates& solutions,
+        consts::EquationType phys);
     void initialize(ComMod& com_mod);
     void solve(ComMod& com_mod, eqType& lEq, const Vector<int>& incL, const Vector<double>& res);
     void solve_assembled(ComMod& com_mod, eqType& lEq, const Vector<int>& incL, const Vector<double>& res);
@@ -861,6 +864,13 @@ void TrilinosLinearAlgebra::TrilinosImpl::assemble(ComMod& com_mod, const int nu
         const Array3<double>& lK, const Array<double>& lR)
 {
   trilinos_doassem_(trilinos_, const_cast<int&>(num_elem_nodes), eqN.data(), lK.data(), lR.data());
+}
+
+/// @brief Assemble volume terms with a Kokkos element kernel when one applies.
+bool TrilinosLinearAlgebra::TrilinosImpl::assemble_volume(ComMod& com_mod, const mshType& lM,
+    const SolutionStates& solutions, consts::EquationType phys)
+{
+  return trilinos_kokkos::assemble_volume(com_mod, lM, solutions, phys, *trilinos_);
 }
 
 /// @brief Set data for Dirichlet and coupled Neumann boundary conditions.

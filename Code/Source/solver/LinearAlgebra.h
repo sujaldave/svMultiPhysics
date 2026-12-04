@@ -7,6 +7,8 @@
 #include "ComMod.h"
 #include "consts.h"
 
+struct SolutionStates;
+
 /// @brief The LinearAlgebra class provides an abstract interface to linear algebra 
 /// frameworks: FSILS, Trilinos, PETSc, etc.
 //
@@ -22,6 +24,14 @@ class LinearAlgebra {
     virtual void alloc(ComMod& com_mod, eqType& lEq) = 0;
     virtual void assemble(ComMod& com_mod, const int num_elem_nodes, const Vector<int>& eqN, 
         const Array3<double>& lK, const Array<double>& lR) = 0;
+
+    /// @brief Assemble the volume terms of physics phys on mesh lM with a
+    /// backend element kernel, if the backend has one for this case.
+    ///
+    /// Called at the start of a construct_* function; if it returns true the
+    /// host element loop is skipped. The default has no kernels.
+    virtual bool assemble_volume(ComMod& com_mod, const mshType& lM, const SolutionStates& solutions,
+        consts::EquationType phys) { return false; }
     virtual void check_options(const consts::PreconditionerType prec_cond_type, const consts::LinearAlgebraType assembly_type) = 0;
     virtual void initialize(ComMod& com_mod, eqType& lEq) = 0;
     virtual void set_assembly(consts::LinearAlgebraType assembly_type) = 0;

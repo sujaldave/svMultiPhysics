@@ -205,6 +205,9 @@ set(CSRCS
   PetscLinearAlgebra.h PetscLinearAlgebra.cpp
   TrilinosLinearAlgebra.h TrilinosLinearAlgebra.cpp
   TrilinosAssembly.h TrilinosAssembly.cpp
+  TrilinosKokkosAssembly.h TrilinosKokkosAssembly.cpp TrilinosKokkosDriver.hpp
+  TrilinosKokkosPhysics.h TrilinosKokkosHeatF.cpp kernels/HeatFElementKernel.h
+  TrilinosKokkosFluid.cpp kernels/FluidElementKernel.h
   Tensor4.h Tensor4.cpp
   Vector.h Vector.cpp
   FourierInterpolation.cpp

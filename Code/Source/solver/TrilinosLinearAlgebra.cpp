@@ -18,6 +18,8 @@ class TrilinosLinearAlgebra::TrilinosImpl {
     void alloc(ComMod& com_mod, eqType& lEq){};
     void assemble(ComMod& com_mod, const int num_elem_nodes, const Vector<int>& eqN,
         const Array3<double>& lK, const Array<double>& lR){};
+    bool assemble_volume(ComMod& com_mod, const mshType& lM, const SolutionStates& solutions,
+        consts::EquationType phys) { return false; }
     void initialize(ComMod& com_mod) {};
     void set_preconditioner(consts::PreconditionerType prec_type) {};
     void solve(ComMod& com_mod, eqType& lEq, const Vector<int>& incL, const Vector<double>& res) {};
@@ -86,6 +88,16 @@ void TrilinosLinearAlgebra::assemble(ComMod& com_mod, const int num_elem_nodes, 
 /// 
 /// Trilinos can use fsils or trilinos for assembly.
 //
+/// @brief Assemble volume terms with a Kokkos element kernel when one applies.
+bool TrilinosLinearAlgebra::assemble_volume(ComMod& com_mod, const mshType& lM, const SolutionStates& solutions,
+    consts::EquationType phys)
+{
+  if (use_fsils_assembly) {
+    return false;
+  }
+  return impl->assemble_volume(com_mod, lM, solutions, phys);
+}
+
 void TrilinosLinearAlgebra::check_options(const consts::PreconditionerType prec_cond_type, 
     const consts::LinearAlgebraType assembly_type)
 {
