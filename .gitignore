@@ -1,4 +1,9 @@
+<<<<<<< HEAD
 build*
+=======
+build
+build-petsc
+>>>>>>> upstream/main
 
 # CMake build artifacts
 CMakeCache.txt
