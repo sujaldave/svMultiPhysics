@@ -200,7 +200,7 @@ MeshData& mesh_data(Cache& cache, const ComMod& com_mod, const mshType& lM, cons
   return m;
 }
 
-View2<double>::HostMirror& state_for_upload(Cache& cache, int num_nodes, int width)
+View2<double>::host_mirror_type& state_for_upload(Cache& cache, int num_nodes, int width)
 {
   if (cache.state.extent(0) != static_cast<std::size_t>(num_nodes) ||
       cache.state.extent(1) != static_cast<std::size_t>(width)) {

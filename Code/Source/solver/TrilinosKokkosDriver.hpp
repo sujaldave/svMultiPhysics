@@ -120,7 +120,7 @@ class Cache {
     DeviceTopology topology;
     std::map<const mshType*, MeshData> meshes;
     View2<double> state;
-    View2<double>::HostMirror host_state;
+    View2<double>::host_mirror_type host_state;
 };
 
 /// @brief Copy the Topology tables to the device if they changed.
@@ -136,7 +136,7 @@ MeshData& mesh_data(Cache& cache, const ComMod& com_mod, const mshType& lM, cons
 
 /// @brief Size the nodal state to (num_nodes, width) and return the host
 /// mirror to fill. upload_state() then copies it to the device.
-View2<double>::HostMirror& state_for_upload(Cache& cache, int num_nodes, int width);
+View2<double>::host_mirror_type& state_for_upload(Cache& cache, int num_nodes, int width);
 void upload_state(Cache& cache);
 
 /// @brief Print one line of timings when SV_TRILINOS_ASSEMBLY_STATS is set.
