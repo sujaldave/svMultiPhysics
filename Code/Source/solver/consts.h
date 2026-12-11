@@ -439,7 +439,14 @@ enum class PreconditionerType
   PREC_TRILINOS_ML = 708,
   PREC_RCS = 709,
   PREC_PETSC_JACOBI = 710,
-  PREC_PETSC_RCS = 711
+  PREC_PETSC_RCS = 711,
+  // Resistance-based (Sherman-Morrison) inverse of the coupled outlets; the
+  // momentum preconditioner of the Trilinos NS bi-partition solver, or a
+  // preconditioner of the monolithic Trilinos solve.
+  PREC_TRILINOS_RESISTANCE = 712,
+  // AMG of the explicit Schur matrix L + B^T B; pressure preconditioner of
+  // the Trilinos NS bi-partition solver only.
+  PREC_TRILINOS_SCHUR_AMG = 713
 };
 
 extern const std::set<PreconditionerType> fsils_preconditioners;

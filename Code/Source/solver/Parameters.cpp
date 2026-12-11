@@ -3641,6 +3641,14 @@ LinearAlgebraParameters::LinearAlgebraParameters() {
       consts::PreconditionerType::PREC_NONE);
   set_parameter("Preconditioner", prec_type, !required, preconditioner);
 
+  // Preconditioners of the Trilinos NS bi-partition solver (LS type="NS" with
+  // Linear_algebra type="trilinos"): one for the momentum GMRES solves and
+  // one for the pressure Schur CG solve.
+  auto trilinos_diagonal = consts::preconditioner_type_to_name.at(
+      consts::PreconditionerType::PREC_TRILINOS_DIAGONAL);
+  set_parameter("GMRES_Preconditioner", trilinos_diagonal, !required, gmres_preconditioner);
+  set_parameter("CG_Preconditioner", trilinos_diagonal, !required, cg_preconditioner);
+
   auto assemble_type =
       LinearAlgebra::type_to_name.at(consts::LinearAlgebraType::none);
   set_parameter("Assembly", assemble_type, !required, assembly);
@@ -3728,6 +3736,14 @@ void LinearAlgebraParameters::check_input_parameters() {
       consts::preconditioner_name_to_type, preconditioner.value(),
       "Unknown TYPE '" + preconditioner() +
           "' given in the XML <Linear_algebra> <Preconditioner> element.");
+  auto gmres_prec_cond_type = require_map_value(
+      consts::preconditioner_name_to_type, gmres_preconditioner.value(),
+      "Unknown TYPE '" + gmres_preconditioner() +
+          "' given in the XML <Linear_algebra> <GMRES_Preconditioner> element.");
+  auto cg_prec_cond_type = require_map_value(
+      consts::preconditioner_name_to_type, cg_preconditioner.value(),
+      "Unknown TYPE '" + cg_preconditioner() +
+          "' given in the XML <Linear_algebra> <CG_Preconditioner> element.");
   auto assembly_type = require_map_value(
       LinearAlgebra::name_to_type, assembly.value(),
       "Unknown TYPE '" + assembly() +
@@ -3742,7 +3758,17 @@ void LinearAlgebraParameters::check_input_parameters() {
           "Linear_algebra type '" + type() +
           "' cannot be used as a solver backend.");
     }
-    linear_algebra->check_options(prec_cond_type, assembly_type);
+    // With Trilinos and no <Preconditioner>, the momentum preconditioner is
+    // also used for the monolithic solve (see read_ls()).
+    auto checked_prec_type = prec_cond_type;
+    if (linear_algebra_type == consts::LinearAlgebraType::trilinos && !preconditioner.defined()) {
+      checked_prec_type = gmres_prec_cond_type;
+    }
+    linear_algebra->check_options(checked_prec_type, assembly_type);
+    if (linear_algebra_type == consts::LinearAlgebraType::trilinos) {
+      linear_algebra->check_options(gmres_prec_cond_type, assembly_type);
+      linear_algebra->check_options(cg_prec_cond_type, assembly_type);
+    }
     delete linear_algebra;
   } catch (const svmp::ParseException &) {
     delete linear_algebra;

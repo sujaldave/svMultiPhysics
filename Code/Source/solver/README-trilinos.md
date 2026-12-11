@@ -33,6 +33,67 @@ This approach keeps the main input format clean while still providing expert--le
 
 ---
 
+## Navier-Stokes bi-partition solver and resistance preconditioner
+
+With `LS type="NS"` and Trilinos linear algebra, the fluid equation is solved
+by the Trilinos counterpart of the FSILS NS (bi-partition, "RI") solver, in
+`TrilinosBipartitionNS.cpp`. Each RI iteration solves the momentum block with
+GMRES, the pressure Schur complement `L + B^T Q_R B` with CG, and the momentum
+block again, then combines all directions by least squares, as FSILS does.
+The NS iteration limits and tolerances are the same XML entries FSILS uses.
+
+```xml
+<LS type="NS">
+  <Linear_algebra type="trilinos">
+    <GMRES_Preconditioner> trilinos-resistance </GMRES_Preconditioner>
+    <CG_Preconditioner> trilinos-diagonal </CG_Preconditioner>
+  </Linear_algebra>
+  <Max_iterations> 15 </Max_iterations>
+  <NS_GM_max_iterations> 10 </NS_GM_max_iterations>
+  <NS_CG_max_iterations> 300 </NS_CG_max_iterations>
+  <Tolerance> 1e-3 </Tolerance>
+  <NS_GM_tolerance> 1e-3 </NS_GM_tolerance>
+  <NS_CG_tolerance> 1e-3 </NS_CG_tolerance>
+  <Krylov_space_dimension> 250 </Krylov_space_dimension>
+</LS>
+```
+
+- `GMRES_Preconditioner` (momentum solves): `trilinos-diagonal`,
+  `trilinos-blockjacobi`, `trilinos-ilu`, `trilinos-ilut`, `trilinos-riluk0`,
+  `trilinos-riluk1`, `trilinos-ml` or `trilinos-resistance`.
+- `CG_Preconditioner` (pressure solve): the same algebraic choices, or
+  `trilinos-schur-amg` (MueLu AMG of the explicit matrix `L + B^T B`).
+  `trilinos-resistance` is rejected here because it acts on velocities.
+- Both default to `trilinos-diagonal`.
+
+`trilinos-resistance` is the Sherman-Morrison inverse of the coupled
+(resistance) outlet terms `R_f S_f S_f^T`, the same treatment FSILS uses
+(`TrilinosResistanceOperator.h`). It can also be the `<Preconditioner>` of a
+monolithic GMRES solve.
+
+Files: `TrilinosBipartitionNS` (RI loop), `TrilinosNSBlockOperators`
+(velocity/pressure blocks and operators), `TrilinosResistanceOperator`,
+`TrilinosLowRankUpdate` (all outlet terms in one multiply),
+`TrilinosPreconditionerFactory` (inner preconditioners, AMG reuse within a
+time step) and `TrilinosSolverOptions`.
+
+Environment options (all optional):
+
+| Variable | Effect |
+|---|---|
+| `SV_TRILINOS_BIPN_STATS=1` | Print a `BIPN_STATS` line per solve (times, CG/GMRES iterations) |
+| `SV_TRILINOS_AMG_DETAILS=1` | Print MueLu setup details |
+| `SV_TRILINOS_AMG_REFRESH` | `jacobian` (default) or `step`: how often the AMG is refreshed |
+| `SV_TRILINOS_CG_FOLD` | `1` (default): one reduction per CG iteration |
+| `SV_TRILINOS_MUELU_SMOOTHER`, `_SWEEPS`, `_COARSE` | MueLu smoother, sweeps, coarse solver |
+| `SV_TRILINOS_SCHUR_XML` | MueLu XML file for `trilinos-schur-amg` (default `schurMueluOptions.xml` if present) |
+| `SV_TRILINOS_SCHUR_OPERATOR` | `explicit` (default) or `factored` Schur operator with `trilinos-schur-amg` |
+| `SV_TRILINOS_SCHUR_REUSE`, `_PRODUCT`, `_SPGEMM`, `_DROP_TOL` | Schur AMG reuse and `B^T B` product options |
+
+The matrix comes from the same Assembler as the other Trilinos solves, so the
+Kokkos element kernels (`SV_TRILINOS_ASSEMBLY`) apply here too; with
+`<Assembly> fsils </Assembly>` the FSILS-assembled matrix is used instead.
+
 ## Key Data Structures
 
 ### 1. `Trilinos` Struct

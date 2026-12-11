@@ -15,6 +15,9 @@
 #include "trilinos_impl.h"
 #include "TrilinosAssembly.h"
 #include "TrilinosKokkosAssembly.h"
+#include "TrilinosBipartitionNS.h"
+#include "TrilinosPreconditionerFactory.h"
+#include "TrilinosResistanceOperator.h"
 #include "ComMod.h"
 #define NOOUTPUT
 
@@ -441,6 +444,7 @@ void trilinos_solve_(const Teuchos::RCP<Trilinos> &trilinos_, double *x, const d
 
   if (trilinos_->MueluPrec != Teuchos::null) trilinos_->MueluPrec = Teuchos::null;
   if (trilinos_->ifpackPrec != Teuchos::null) trilinos_->ifpackPrec = Teuchos::null;
+  trilinos_->resistancePrec = Teuchos::null;
 
   trilinos_->K = Teuchos::null;
 
@@ -453,6 +457,19 @@ void setPreconditioner(const Teuchos::RCP<Trilinos> &trilinos_, int precondType,
   if (precondType == TRILINOS_DIAGONAL_PRECONDITIONER ||
       precondType == NO_PRECONDITIONER) {
     BelosProblem->setLeftPrec(Teuchos::null);
+    return;
+  }
+
+  // Resistance preconditioner: the Sherman-Morrison inverse of the coupled
+  // outlet terms (see TrilinosResistanceOperator.h), on the full system.
+  if (precondType == TRILINOS_RESISTANCE_PRECONDITIONER) {
+    auto resistancePrec = Teuchos::rcp(new TrilinosResistanceOperator(trilinos_->K->getDomainMap(),
+        trilinos_->bdryPressureLoadVec_list, trilinos_->bdryFlowrateDerivativeVec_list,
+        trilinos_->resistanceFaces));
+    resistancePrec->compute();
+    trilinos_->resistanceFaces = resistancePrec->resistance_faces();
+    trilinos_->resistancePrec = resistancePrec;
+    BelosProblem->setLeftPrec(trilinos_->resistancePrec);
     return;
   }
 
@@ -824,6 +841,17 @@ class TrilinosLinearAlgebra::TrilinosImpl {
   private:
     Teuchos::RCP<Trilinos> trilinos_;
 
+    /// @brief Solve with the NS bi-partition solver (LS type="NS").
+    /// fsils_assembled: the system was assembled by FSILS (Val and R).
+    void solve_bipartition(ComMod& com_mod, eqType& lEq, bool fsils_assembled);
+
+    // State of the NS bi-partition solver kept across Newton iterations and
+    // time steps: the momentum and pressure AMG hierarchies and the
+    // velocity/pressure block maps, graphs and communication plans.
+    Teuchos::RCP<trilinos_bipartition::preconditioners::MueLuReuseCache> momentum_muelu_cache_;
+    Teuchos::RCP<trilinos_bipartition::preconditioners::MueLuReuseCache> pressure_muelu_cache_;
+    Teuchos::RCP<trilinos_bipartition::TrilinosNSBlockTopologyCache> block_topology_cache_;
+
     /// @brief Whether this equation counts in kokkos_users_.
     bool kokkos_user_ = false;
     /// @brief Number of equations that use Kokkos.
@@ -935,6 +963,7 @@ void TrilinosLinearAlgebra::TrilinosImpl::init_dir_and_coup_neu(ComMod& com_mod,
   std::vector<Array<double>> pressure_load_list;
   std::vector<Array<double>> flowrate_derivative_list;
   bool isCoupledBC = false;
+  trilinos_->resistanceFaces.clear();
 
   for (int faIn = 0; faIn < lhs.nFaces; faIn++) {
     // Extract face
@@ -945,7 +974,12 @@ void TrilinosLinearAlgebra::TrilinosImpl::init_dir_and_coup_neu(ComMod& com_mod,
     auto& pressure_load = pressure_load_list.back();
     flowrate_derivative_list.push_back(Array<double>(dof,tnNo));
     auto& flowrate_derivative = flowrate_derivative_list.back();
-    
+
+    Trilinos::ResistanceFaceData face_data;
+    face_data.face_id = faIn;
+    face_data.resistance = face.coupledFlag ? res(faIn) : 0.0;
+    trilinos_->resistanceFaces.push_back(face_data);
+
     if (face.coupledFlag) {
       isCoupledBC = true;
       int faDof = std::min(face.dof,dof);
@@ -1003,6 +1037,18 @@ void TrilinosLinearAlgebra::TrilinosImpl::initialize(ComMod& com_mod)
 /// Kokkos must outlive every equation's Tpetra objects.
 void TrilinosLinearAlgebra::TrilinosImpl::finalize()
 {
+  if (momentum_muelu_cache_ != Teuchos::null) {
+    momentum_muelu_cache_->clear();
+  }
+  if (pressure_muelu_cache_ != Teuchos::null) {
+    pressure_muelu_cache_->clear();
+  }
+  if (block_topology_cache_ != Teuchos::null) {
+    block_topology_cache_->clear();
+  }
+  momentum_muelu_cache_ = Teuchos::null;
+  pressure_muelu_cache_ = Teuchos::null;
+  block_topology_cache_ = Teuchos::null;
   if (trilinos_->assembler) {
     trilinos_->assembler->clear();
   }
@@ -1053,6 +1099,11 @@ void TrilinosLinearAlgebra::TrilinosImpl::solve(ComMod& com_mod, eqType& lEq, co
     throw std::runtime_error("[TrilinosLinearAlgebra::solve] ERROR: '" + prec_name + "' is not a valid Trilinos preconditioner.");
   }
 
+  if (lEq.ls.LS_type == consts::SolverType::lSolver_NS) {
+    solve_bipartition(com_mod, lEq, true);
+    return;
+  }
+
   trilinos_global_solve_(trilinos_, Val.data(), R.data(), R_.data(), W_.data(),
                          lEq.FSILS.RI.fNorm, lEq.FSILS.RI.iNorm,
                          lEq.FSILS.RI.itr, lEq.FSILS.RI.callD, lEq.FSILS.RI.dB,
@@ -1064,6 +1115,33 @@ void TrilinosLinearAlgebra::TrilinosImpl::solve(ComMod& com_mod, eqType& lEq, co
       com_mod.R(i,a) = R_(i,com_mod.lhs.map(a));
     }
   } 
+}
+
+/// @brief Solve with the Navier-Stokes bi-partition (RI) solver, the Trilinos
+/// counterpart of the FSILS NS solver (see TrilinosBipartitionNS.h). It is
+/// used whenever an equation has LS type="NS" and Trilinos linear algebra.
+void TrilinosLinearAlgebra::TrilinosImpl::solve_bipartition(ComMod& com_mod, eqType& lEq, bool fsils_assembled)
+{
+  using namespace trilinos_bipartition;
+  if (momentum_muelu_cache_ == Teuchos::null) {
+    momentum_muelu_cache_ = Teuchos::rcp(new preconditioners::MueLuReuseCache());
+    pressure_muelu_cache_ = Teuchos::rcp(new preconditioners::MueLuReuseCache());
+    block_topology_cache_ = Teuchos::rcp(new TrilinosNSBlockTopologyCache());
+  }
+
+  TrilinosBipartitionNSSolver ns_solver(trilinos_, com_mod.nsd, com_mod.dof, com_mod.cTS,
+      momentum_muelu_cache_, pressure_muelu_cache_, block_topology_cache_);
+  if (fsils_assembled) {
+    ns_solver.solve_fsils_assembled(lEq, com_mod.Val.data(), com_mod.R.data(), R_.data(), W_.data());
+  } else {
+    ns_solver.solve_assembled(lEq, R_.data(), W_.data());
+  }
+
+  for (int a = 0; a < com_mod.tnNo; a++) {
+    for (int i = 0; i < com_mod.R.nrows(); i++) {
+      com_mod.R(i,a) = R_(i,com_mod.lhs.map(a));
+    }
+  }
 }
 
 /// @brief Solve a system of linear equations assembled by Trilinos.
@@ -1091,6 +1169,11 @@ void TrilinosLinearAlgebra::TrilinosImpl::solve_assembled(ComMod& com_mod, eqTyp
   }
 
   init_dir_and_coup_neu(com_mod, incL, res);
+
+  if (lEq.ls.LS_type == consts::SolverType::lSolver_NS) {
+    solve_bipartition(com_mod, lEq, false);
+    return;
+  }
 
   trilinos_solve_(trilinos_, R_.data(), W_.data(), lEq.FSILS.RI.fNorm,
                   lEq.FSILS.RI.iNorm, lEq.FSILS.RI.itr, lEq.FSILS.RI.callD,

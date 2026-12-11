@@ -1240,6 +1240,16 @@ class eqType
     /// @brief The type of preconditioner used by the interface to a numerical linear algebra library.
     consts::PreconditionerType linear_algebra_preconditioner = consts::PreconditionerType::PREC_FSILS;
 
+    /// @brief Trilinos NS bi-partition solver: preconditioner of the momentum
+    /// GMRES solves (<GMRES_Preconditioner>).
+    consts::PreconditionerType linear_algebra_gmres_preconditioner =
+      consts::PreconditionerType::PREC_TRILINOS_DIAGONAL;
+
+    /// @brief Trilinos NS bi-partition solver: preconditioner of the pressure
+    /// Schur CG solve (<CG_Preconditioner>).
+    consts::PreconditionerType linear_algebra_cg_preconditioner =
+      consts::PreconditionerType::PREC_TRILINOS_DIAGONAL;
+
     /// @brief Interface to a numerical linear algebra library.
     LinearAlgebra* linear_algebra = nullptr;
 

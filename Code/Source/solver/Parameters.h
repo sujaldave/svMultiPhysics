@@ -1128,6 +1128,9 @@ class LinearAlgebraParameters : public ParameterLists
     Parameter<std::string> assembly;
     Parameter<std::string> configuration_file;
     Parameter<std::string> preconditioner;
+    // Preconditioners of the Trilinos NS bi-partition solver.
+    Parameter<std::string> gmres_preconditioner;
+    Parameter<std::string> cg_preconditioner;
 };
 
 /// @brief The LinearSolverParameters class stores parameters for

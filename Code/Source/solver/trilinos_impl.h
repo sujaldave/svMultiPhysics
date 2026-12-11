@@ -16,6 +16,9 @@
 #include <vector>
 #include <iostream>
 #include "mpi.h"
+
+#include "Array.h"
+#include "Vector.h"
 #include <time.h>
 #include <numeric>
 #include <memory>
@@ -116,6 +119,7 @@ using MueLu_Preconditioner = Tpetra_Operator;
 #define TRILINOS_RILUK0_PRECONDITIONER 706
 #define TRILINOS_RILUK1_PRECONDITIONER 707
 #define TRILINOS_ML_PRECONDITIONER 708
+#define TRILINOS_RESISTANCE_PRECONDITIONER 712
 
 namespace trilinos_assembly {
 class Topology;
@@ -128,6 +132,16 @@ class Cache;
 /// @brief Initialize all Epetra types we need separate from Fortran
 struct Trilinos
 {
+  /// @brief Resistance of one linear solver face, used by the resistance
+  /// preconditioner (TrilinosResistanceOperator). compute() fills in
+  /// s_tilde_norm2 = ||S_f||^2 and alpha = -R_f / (1 + R_f ||S_f||^2).
+  struct ResistanceFaceData {
+    int face_id = -1;
+    double resistance = 0.0;   // 0 if the face is not a coupled Neumann face
+    double s_tilde_norm2 = 0.0;
+    double alpha = 0.0;
+  };
+
   // Maps, graphs and communication plans, kept until the matrix layout changes
   std::shared_ptr<trilinos_assembly::Topology> topology;
   // Reusable storage that element matrices are added into
@@ -151,9 +165,15 @@ struct Trilinos
   Teuchos::RCP<const Teuchos::Comm<int>> comm;
   Teuchos::RCP<Tpetra_CrsGraph> K_graph;
 
+  /// One entry per linear solver face, in face order (set every solve by
+  /// init_dir_and_coup_neu).
+  std::vector<ResistanceFaceData> resistanceFaces;
+
   Teuchos::RCP<Tpetra_Operator> MueluPrec;
   Teuchos::RCP<Ifpack2_Preconditioner> ifpackPrec;
-  Trilinos() : MueluPrec(nullptr), ifpackPrec(nullptr) {}
+  /// Resistance preconditioner of the monolithic solve (trilinos-resistance).
+  Teuchos::RCP<Tpetra_Operator> resistancePrec;
+  Trilinos() : MueluPrec(nullptr), ifpackPrec(nullptr), resistancePrec(nullptr) {}
 };
 
 /**

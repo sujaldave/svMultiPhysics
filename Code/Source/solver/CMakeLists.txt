@@ -208,6 +208,12 @@ set(CSRCS
   TrilinosKokkosAssembly.h TrilinosKokkosAssembly.cpp TrilinosKokkosDriver.hpp
   TrilinosKokkosPhysics.h TrilinosKokkosHeatF.cpp kernels/HeatFElementKernel.h
   TrilinosKokkosFluid.cpp kernels/FluidElementKernel.h
+  TrilinosBipartitionNS.h TrilinosBipartitionNS.cpp
+  TrilinosNSBlockOperators.h TrilinosNSBlockOperators.cpp
+  TrilinosPreconditionerFactory.h TrilinosPreconditionerFactory.cpp
+  TrilinosResistanceOperator.h TrilinosResistanceOperator.cpp
+  TrilinosLowRankUpdate.h TrilinosLowRankUpdate.cpp
+  TrilinosSolverOptions.h TrilinosSolverOptions.cpp
   Tensor4.h Tensor4.cpp
   Vector.h Vector.cpp
   FourierInterpolation.cpp

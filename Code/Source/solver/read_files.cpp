@@ -2353,7 +2353,34 @@ void read_ls(Simulation* simulation, EquationParameters* eq_params, consts::Solv
 
   lEq.linear_algebra_type = LinearAlgebra::name_to_type.at(linear_algebra.type());
   auto prec_type = consts::preconditioner_name_to_type.at(linear_algebra.preconditioner());
-  lEq.linear_algebra_preconditioner = consts::preconditioner_name_to_type.at(linear_algebra.preconditioner());
+  auto gmres_prec_type = consts::preconditioner_name_to_type.at(linear_algebra.gmres_preconditioner());
+  auto cg_prec_type = consts::preconditioner_name_to_type.at(linear_algebra.cg_preconditioner());
+  lEq.linear_algebra_gmres_preconditioner = gmres_prec_type;
+  lEq.linear_algebra_cg_preconditioner = cg_prec_type;
+
+  // trilinos-resistance acts on velocities, so it cannot precondition the
+  // pressure Schur solve; trilinos-schur-amg is built from the pressure
+  // blocks, so it is only valid for that solve.
+  if (solver_type == SolverType::lSolver_NS && lEq.linear_algebra_type == consts::LinearAlgebraType::trilinos &&
+      cg_prec_type == consts::PreconditionerType::PREC_TRILINOS_RESISTANCE) {
+    throw std::runtime_error("[svMultiPhysics] ERROR: <CG_Preconditioner> trilinos-resistance is not valid: "
+        "the resistance transform acts on velocities. Use a pressure preconditioner for the NS + Trilinos CG solve.");
+  }
+  const bool schur_amg_elsewhere = gmres_prec_type == consts::PreconditionerType::PREC_TRILINOS_SCHUR_AMG ||
+      prec_type == consts::PreconditionerType::PREC_TRILINOS_SCHUR_AMG;
+  const bool schur_amg_without_bipartition = cg_prec_type == consts::PreconditionerType::PREC_TRILINOS_SCHUR_AMG &&
+      (solver_type != SolverType::lSolver_NS || lEq.linear_algebra_type != consts::LinearAlgebraType::trilinos);
+  if (schur_amg_elsewhere || schur_amg_without_bipartition) {
+    throw std::runtime_error("[svMultiPhysics] ERROR: trilinos-schur-amg is only valid as <CG_Preconditioner> "
+        "with LS type NS and Trilinos linear algebra.");
+  }
+
+  // With Trilinos and no <Preconditioner>, the momentum preconditioner is also
+  // used by the monolithic solve.
+  if (!linear_algebra.preconditioner.defined() && lEq.linear_algebra_type == consts::LinearAlgebraType::trilinos) {
+    prec_type = gmres_prec_type;
+  }
+  lEq.linear_algebra_preconditioner = prec_type;
   lEq.linear_algebra_assembly_type = LinearAlgebra::name_to_type.at(linear_algebra.assembly()); 
 
   // Check that equation physics is compatible with the LinearAlgebra type. 
