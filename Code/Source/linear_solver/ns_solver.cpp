@@ -103,8 +103,8 @@ void ns_solver(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_l
   Rm = Rmi;
   Rc = Rci;
 
-  double eps = sqrt(pow(norm::fsi_ls_normv(nsd,mynNo,lhs.commu,Rm),2.0) + 
-                    pow(norm::fsi_ls_norms(mynNo,lhs.commu,Rc),2.0));
+  double eps = sqrt(pow(fsils_norm::fsi_ls_normv(nsd,mynNo,lhs.commu,Rm),2.0) + 
+                    pow(fsils_norm::fsi_ls_norms(mynNo,lhs.commu,Rc),2.0));
 
   #ifdef debug_ns_solver
   dmsg << "eps (Rm/Rc): " << eps;
@@ -129,7 +129,7 @@ void ns_solver(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_l
     Ri = 0.0;
     ls.RI.success = finite_norm;
     ls.Resc = finite_norm && ls.RI.fNorm > 0.0 ? static_cast<int>(100.0 *
-        pow(norm::fsi_ls_norms(mynNo, lhs.commu, Rc), 2.0) / ls.RI.fNorm) : 0;
+        pow(fsils_norm::fsi_ls_norms(mynNo, lhs.commu, Rc), 2.0) / ls.RI.fNorm) : 0;
     ls.Resm = finite_norm && ls.RI.fNorm > 0.0 ? 100 - ls.Resc : 0;
     ls.RI.fNorm = ls.RI.iNorm;
     ls.RI.callD = fsi_linear_solver::fsils_cpu_t() - ls.RI.callD;
@@ -324,8 +324,8 @@ void ns_solver(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_l
 
     // Avoid cancellation in ||r0||^2 - xB.B, and retain the best correction
     // if the projection cannot make progress. Rank loss alone is not failure.
-    const double residual2 = pow(norm::fsi_ls_normv(nsd, mynNo, lhs.commu, Rm), 2.0)
-                           + pow(norm::fsi_ls_norms(mynNo, lhs.commu, Rc), 2.0);
+    const double residual2 = pow(fsils_norm::fsi_ls_normv(nsd, mynNo, lhs.commu, Rm), 2.0)
+                           + pow(fsils_norm::fsi_ls_norms(mynNo, lhs.commu, Rc), 2.0);
     if (!std::isfinite(residual2) || residual2 >= ls.RI.fNorm) {
       xB = oldxB;
       break;
@@ -346,7 +346,7 @@ void ns_solver(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_l
   }
 
   ls.Resc = ls.RI.fNorm > 0.0 ? static_cast<int>(100.0 *
-      pow(norm::fsi_ls_norms(mynNo, lhs.commu, Rc),2.0) / ls.RI.fNorm) : 0;
+      pow(fsils_norm::fsi_ls_norms(mynNo, lhs.commu, Rc),2.0) / ls.RI.fNorm) : 0;
   ls.Resm = ls.RI.fNorm > 0.0 ? 100 - ls.Resc : 0;
 
   #ifdef debug_ns_solver

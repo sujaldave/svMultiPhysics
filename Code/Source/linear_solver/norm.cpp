@@ -18,7 +18,7 @@
 
 #include <math.h>
 
-namespace norm {
+namespace fsils_norm {
 
 double fsi_ls_norms(const int nNo, FSILS_commuType& commu, const Vector<double>& U)
 {

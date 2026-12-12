@@ -55,7 +55,7 @@ void orthogonalize_v(fsi_linear_solver::FSILS_lhsType &lhs, const int dof,
       h(j, i) = dot::fsils_dot_v(dof, mynNo, lhs.commu, u.rslice(j), w);
       omp_la::omp_sum_v(dof, nNo, -h(j, i), w, u.rslice(j));
     }
-    h(i + 1, i) = norm::fsi_ls_normv(dof, mynNo, lhs.commu, w);
+    h(i + 1, i) = fsils_norm::fsi_ls_normv(dof, mynNo, lhs.commu, w);
   } else {
     double *w_data = w.data();
     h(0, i) = dot::fsils_dot_v(dof, mynNo, lhs.commu, u.rslice(0), w);
@@ -158,7 +158,7 @@ void gmres(fsi_linear_solver::FSILS_lhsType &lhs,
       }
     }
 
-    err[0] = norm::fsi_ls_normv(dof, mynNo, lhs.commu, u.rslice(0));
+    err[0] = fsils_norm::fsi_ls_normv(dof, mynNo, lhs.commu, u.rslice(0));
     #ifdef debug_gmres
     dmsg << "err(1): " << err[0];
     #endif
@@ -300,7 +300,7 @@ void gmres_s(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_sub
 
   ls.callD = fsi_linear_solver::fsils_cpu_t();
   ls.success = false;
-  double eps = norm::fsi_ls_norms(mynNo, lhs.commu, R);
+  double eps = fsils_norm::fsi_ls_norms(mynNo, lhs.commu, R);
   ls.iNorm = eps;
   ls.fNorm = eps;
   eps = std::max(ls.absTol, ls.relTol*eps);
@@ -335,7 +335,7 @@ void gmres_s(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_sub
     spar_mul::fsils_spar_mul_ss(lhs, lhs.rowPtr, lhs.colPtr, Val, X, u_col);
     u.set_col(0, R - u_col);
 
-    err[0] = norm::fsi_ls_norms(mynNo, lhs.commu, u.col(0));
+    err[0] = fsils_norm::fsi_ls_norms(mynNo, lhs.commu, u.col(0));
     if (err[0] == 0.0) { 
       throw std::runtime_error("FSILS: A zero matrix norm has been computed. This is probably caused by ill-posed boundary conditions.");
     }
@@ -470,7 +470,7 @@ void gmres_v(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_sub
 
   ls.callD = fsi_linear_solver::fsils_cpu_t();
   ls.success = false;
-  double eps = norm::fsi_ls_normv(dof, mynNo, lhs.commu, R);
+  double eps = fsils_norm::fsi_ls_normv(dof, mynNo, lhs.commu, R);
   ls.iNorm = eps;
   ls.fNorm = eps;
   eps = std::max(ls.absTol, ls.relTol*eps);
@@ -517,7 +517,7 @@ void gmres_v(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_sub
       }
     }
 
-    err[0] = norm::fsi_ls_normv(dof, mynNo, lhs.commu, u.rslice(0));
+    err[0] = fsils_norm::fsi_ls_normv(dof, mynNo, lhs.commu, u.rslice(0));
     if (err[0] == 0.0) { 
       throw std::runtime_error("FSILS: A zero matrix norm has been computed. This is probably caused by ill-posed boundary conditions.");
     }

@@ -100,6 +100,19 @@ endif()
 # add trilinos flags and defines
 if(USE_TRILINOS)
   ADD_DEFINITIONS(-DWITH_TRILINOS)
+
+  # A CUDA build of Trilinos may leave the CUDA libraries that KokkosKernels
+  # and Tacho use out of Trilinos_TPL_LIBRARIES; link them when the CUDA
+  # toolkit is present. Nothing changes for a CPU-only Trilinos.
+  find_package(CUDAToolkit QUIET)
+  set(SV_TRILINOS_CUDA_LIBRARIES)
+  if(CUDAToolkit_FOUND)
+    foreach(_sv_cuda_target CUDA::cusolver CUDA::cublas CUDA::cusparse CUDA::cudart CUDA::curand)
+      if(TARGET ${_sv_cuda_target})
+        list(APPEND SV_TRILINOS_CUDA_LIBRARIES ${_sv_cuda_target})
+      endif()
+    endforeach()
+  endif()
 endif()
 
 # Build with the PETSc linear algebra package.
@@ -326,6 +339,9 @@ if(USE_TRILINOS)
   # trilinos directories and libraries
   include_directories(${Trilinos_TPL_INCLUDE_DIRS})
   include_directories(${Trilinos_INCLUDE_DIRS})
+  if(CUDAToolkit_FOUND)
+    include_directories(${CUDAToolkit_INCLUDE_DIRS})
+  endif()
   link_directories(${Trilinos_LIBRARY_DIRS})
   link_directories(${Trilinos_TPL_LIBRARY_DIRS})
 endif()
@@ -360,7 +376,7 @@ if(SV_MPI_EXTRA_LIBRARY)
 endif()
 
 if(USE_TRILINOS)
-  target_link_libraries(${SV_MULTIPHYSICS_EXE} ${Trilinos_LIBRARIES} ${Trilinos_TPL_LIBRARIES})
+  target_link_libraries(${SV_MULTIPHYSICS_EXE} ${Trilinos_LIBRARIES} ${Trilinos_TPL_LIBRARIES} ${SV_TRILINOS_CUDA_LIBRARIES})
 endif()
 
 if(USE_PETSC)
@@ -417,7 +433,7 @@ if(ENABLE_UNIT_TEST)
     ${CMAKE_CURRENT_SOURCE_DIR}/physics/electrophysiology/src)
   
   if(USE_TRILINOS)
-    target_link_libraries(run_all_unit_tests ${Trilinos_LIBRARIES} ${Trilinos_TPL_LIBRARIES})
+    target_link_libraries(run_all_unit_tests ${Trilinos_LIBRARIES} ${Trilinos_TPL_LIBRARIES} ${SV_TRILINOS_CUDA_LIBRARIES})
   endif()
 
   if(USE_PETSC)

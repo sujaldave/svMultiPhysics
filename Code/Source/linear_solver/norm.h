@@ -3,7 +3,7 @@
 
 #include "fils_struct.hpp"
 
-namespace norm {
+namespace fsils_norm {
 
 using namespace fsi_linear_solver;
 
