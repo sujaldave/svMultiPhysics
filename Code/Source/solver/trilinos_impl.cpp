@@ -622,13 +622,17 @@ void checkDiagonalIsZero(const Teuchos::RCP<Trilinos> &trilinos_)
   Tpetra_Vector diagonal(rowMap);
   trilinos_->K->getLocalDiagCopy(diagonal);
   bool isZeroDiag = false;
-  auto diagData = diagonal.getLocalViewHost(Tpetra::Access::ReadWrite);
-  for (size_t i = 0; i < diagData.extent(0); ++i)
+  // The host view must be released before the matrix reads the vector on the
+  // device (a CUDA build refuses to use both at once).
   {
-    if (diagData(i, 0) == 0.0)
+    auto diagData = diagonal.getLocalViewHost(Tpetra::Access::ReadWrite);
+    for (size_t i = 0; i < diagData.extent(0); ++i)
     {
-      diagData(i, 0) = 1.0;
-      isZeroDiag = true;
+      if (diagData(i, 0) == 0.0)
+      {
+        diagData(i, 0) = 1.0;
+        isZeroDiag = true;
+      }
     }
   }
   Tpetra::replaceDiagonalCrsMatrix(*trilinos_->K, diagonal);
@@ -660,11 +664,15 @@ void constructJacobiScaling(const Teuchos::RCP<Trilinos> &trilinos_, const doubl
   Tpetra_Vector Kdiag(trilinos_->K->getRowMap());
   trilinos_->K->getLocalDiagCopy(Kdiag);
 
-  auto KdiagView = Kdiag.getLocalViewHost(Tpetra::Access::ReadWrite);
-  for (size_t i = 0; i < KdiagView.extent(0); ++i) {
-    if (KdiagView(i, 0) == 0.0)
-      KdiagView(i, 0) = 1.0;
-    KdiagView(i, 0) = 1.0 / std::sqrt(std::abs(KdiagView(i, 0)));
+  // Release the host view before the element-wise product below uses Kdiag
+  // on the device (a CUDA build refuses to use both at once).
+  {
+    auto KdiagView = Kdiag.getLocalViewHost(Tpetra::Access::ReadWrite);
+    for (size_t i = 0; i < KdiagView.extent(0); ++i) {
+      if (KdiagView(i, 0) == 0.0)
+        KdiagView(i, 0) = 1.0;
+      KdiagView(i, 0) = 1.0 / std::sqrt(std::abs(KdiagView(i, 0)));
+    }
   }
 
   // diagonal = diagonal * Kdiag (element-wise)
