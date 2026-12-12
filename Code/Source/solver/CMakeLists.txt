@@ -101,6 +101,13 @@ endif()
 if(USE_TRILINOS)
   ADD_DEFINITIONS(-DWITH_TRILINOS)
 
+  # With CUDA Trilinos, Kokkos compiles the solver sources with nvcc, and
+  # Eigen then marks its functions as device code; Eigen's Tensor module fails
+  # that way ("dynamic initialization is not supported for a function-scope
+  # static __device__ variable"). Eigen is only used on the host here, so
+  # turn its CUDA support off. No effect when nvcc is not used.
+  ADD_DEFINITIONS(-DEIGEN_NO_CUDA)
+
   # A CUDA build of Trilinos may leave the CUDA libraries that KokkosKernels
   # and Tacho use out of Trilinos_TPL_LIBRARIES; link them when the CUDA
   # toolkit is present. Nothing changes for a CPU-only Trilinos.
