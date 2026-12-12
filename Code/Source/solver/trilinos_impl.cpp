@@ -564,8 +564,13 @@ void setMueLuPreconditioner(Teuchos::RCP<MueLu_Preconditioner> &MueLuPrec,
   mueluParams.set("aggregation: min agg size", 2);
   mueluParams.set("aggregation: max agg size", 8);
   mueluParams.set("aggregation: ordering", "natural");
+  // MueLu's Kokkos (GPU) path rejects the old "classical" drop scheme
+  // combined with the new strength-of-connection measure, so CUDA builds
+  // leave both at their defaults (as the NS bi-partition solver's MueLu does).
+#if !defined(KOKKOS_ENABLE_CUDA)
   mueluParams.set("aggregation: drop scheme", "classical");
   mueluParams.set("aggregation: strength-of-connection: measure", "smoothed aggregation");
+#endif
   mueluParams.set("aggregation: number of random vectors", 5);
   mueluParams.set("aggregation: number of times to pre or post smooth", 3);
 
