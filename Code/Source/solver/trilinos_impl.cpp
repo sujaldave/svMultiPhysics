@@ -19,6 +19,10 @@
 #include "TrilinosPreconditionerFactory.h"
 #include "TrilinosResistanceOperator.h"
 #include "ComMod.h"
+
+#include <fstream>
+#include "Teuchos_CommHelpers.hpp"
+#include "Teuchos_XMLParameterListHelpers.hpp"
 #define NOOUTPUT
 
 // The variables below describe the equation being assembled or solved. All
@@ -591,29 +595,69 @@ void setMueLuPreconditioner(Teuchos::RCP<MueLu_Preconditioner> &MueLuPrec,
   mueluParams.set("coarse: type", "KLU"); // robust direct solver for FSI
   mueluParams.set("coarse: max size", 2000);
 
-  // Create MueLu preconditioner from matrix and parameter list, as Tpetra::Operator
-  std::ifstream ifs(optionsFile.c_str());
-  if (ifs.good())
+  // Create the MueLu preconditioner from the matrix and a parameter list, as a Tpetra::Operator.
+  //
+  // Reading the options file and building the hierarchy are kept apart. Only a file that
+  // cannot be read or parsed falls back to the built-in parameters, and all ranks decide
+  // that together. A failure while building the hierarchy (for example, a GPU running out
+  // of memory in SpGEMM on one rank) aborts the run: that rank leaves MueLu's collective
+  // setup while the others wait in it, so a per-rank fallback deadlocks, and it would also
+  // silently swap the preconditioner.
+  const auto comm = A->getComm();
+  const int rank = comm->getRank();
+
+  // Same parameters as MueLu::CreateTpetraPreconditioner(A, file), which parses the file
+  // into a ParameterList (on rank 0, then broadcast) and calls the ParameterList overload.
+  // Here every rank parses it, so a parse error on one rank cannot leave the others
+  // waiting in a broadcast.
+  Teuchos::ParameterList fileParams;
+  const int exists = std::ifstream(optionsFile.c_str()).good() ? 1 : 0;
+  int fileOk = 0;
+  std::string fileError = "file not found or not readable";
+  if (exists)
   {
     try
     {
-      MueLuPrec = MueLu::CreateTpetraPreconditioner(
-          Teuchos::rcp_static_cast<Tpetra_Operator>(A), optionsFile);
+      Teuchos::updateParametersFromXmlFile(optionsFile, Teuchos::Ptr<Teuchos::ParameterList>(&fileParams));
+      fileOk = 1;
     }
     catch (std::exception &e)
     {
-      std::cerr << "[MueLu Warning]: failed to create MueLu from file '" << optionsFile
-                << "': " << e.what() << "\n  Falling back to built-in parameters.\n";
-      MueLuPrec = MueLu::CreateTpetraPreconditioner(
-          Teuchos::rcp_static_cast<Tpetra_Operator>(A), mueluParams);
+      fileError = e.what();
     }
   }
-  else
+  int allFileOk = 0, anyExists = 0;
+  Teuchos::reduceAll<int, int>(*comm, Teuchos::REDUCE_MIN, fileOk, Teuchos::outArg(allFileOk));
+  Teuchos::reduceAll<int, int>(*comm, Teuchos::REDUCE_MAX, exists, Teuchos::outArg(anyExists));
+  // No file anywhere is the normal built-in case and stays silent. A file that exists but
+  // cannot be used on every rank is reported once per run (this runs at every solve), by
+  // rank 0, with rank 0's reason (rank 0 may have read it fine if another rank could not).
+  static bool warned = false;
+  if (anyExists && !allFileOk && !warned)
+  {
+    warned = true;
+    if (rank == 0)
+    {
+      std::cerr << "[MueLu Warning]: cannot use '" << optionsFile << "': "
+                << (fileOk ? "not readable on every rank" : fileError)
+                << "\n  Using the built-in MueLu parameters on all ranks.\n";
+    }
+  }
+  Teuchos::ParameterList &params = allFileOk ? fileParams : mueluParams;  // MueLu takes it non-const
+
+  try
   {
     MueLuPrec = MueLu::CreateTpetraPreconditioner(
-        Teuchos::rcp_static_cast<Tpetra_Operator>(A), mueluParams);
+        Teuchos::rcp_static_cast<Tpetra_Operator>(A), params);
   }
-
+  catch (std::exception &e)
+  {
+    std::cerr << "[MueLu Error] (rank " << rank << "): setup failed with the "
+              << (allFileOk ? "'" + optionsFile + "'" : std::string("built-in")) << " parameters: "
+              << e.what() << "\n  Aborting all ranks (the other ranks cannot leave MueLu's setup).\n"
+              << std::flush;
+    MPI_Abort(MPI_COMM_WORLD, 1);
+  }
 }
 
 // ----------------------------------------------------------------------------
