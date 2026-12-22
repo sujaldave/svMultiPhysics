@@ -690,6 +690,47 @@ void checkDiagonalIsZero(const Teuchos::RCP<Trilinos> &trilinos_)
 
 // ----------------------------------------------------------------------------
 /**
+ * In FSI, the nodes of the solid have no pressure equation: their pressure
+ * rows are empty. Put 1 on the diagonal of these rows, so that the pressure
+ * block has no zero row and the Schur complement preconditioners can use its
+ * diagonal. Their right-hand side is 0, and so is their solution. A zero
+ * diagonal in a row with other entries (Taylor-Hood elements) is not changed.
+ *
+ * \param K        matrix with its shared rows already summed
+ * \param diagonal host view of the diagonal of K; set to 1 on the same rows
+ */
+template <class DiagonalView>
+void set_unit_diagonal_on_empty_pressure_rows(Tpetra_CrsMatrix& K, const DiagonalView& diagonal)
+{
+  if (dof < 2) return;
+
+  // The matrix is read on the host only if a pressure diagonal is zero.
+  std::vector<size_t> rows;
+  for (size_t lid = dof - 1; lid < diagonal.extent(0); lid += dof) {
+    if (diagonal(lid, 0) == 0.0) rows.push_back(lid);
+  }
+  if (rows.empty()) return;
+
+  auto matrix = K.getLocalMatrixHost();
+  for (const auto lid : rows) {
+    const auto global_row = K.getRowMap()->getGlobalElement(lid);
+    const auto diagonal_column = K.getColMap()->getLocalElement(global_row);
+    auto row = matrix.row(lid);
+    double* diagonal_entry = nullptr;
+    bool empty = true;
+    for (int k = 0; k < row.length; ++k) {
+      if (row.value(k) != 0.0) { empty = false; break; }
+      if (row.colidx(k) == diagonal_column) diagonal_entry = &row.value(k);
+    }
+    if (empty && diagonal_entry != nullptr) {
+      *diagonal_entry = 1.0;
+      diagonal(lid, 0) = 1.0;
+    }
+  }
+}
+
+// ----------------------------------------------------------------------------
+/**
  * To be called within solve-output diagonal from here
  *
  * \param dirW    pass in array with Dirichlet boundary face nodes marked
@@ -717,6 +758,7 @@ void constructJacobiScaling(const Teuchos::RCP<Trilinos> &trilinos_, const doubl
   // on the device (a CUDA build refuses to use both at once).
   {
     auto KdiagView = Kdiag.getLocalViewHost(Tpetra::Access::ReadWrite);
+    set_unit_diagonal_on_empty_pressure_rows(*trilinos_->K, KdiagView);
     for (size_t i = 0; i < KdiagView.extent(0); ++i) {
       if (KdiagView(i, 0) == 0.0)
         KdiagView(i, 0) = 1.0;

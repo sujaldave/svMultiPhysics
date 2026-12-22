@@ -10,6 +10,8 @@
 #include "TrilinosPreconditionerFactory.h"
 #include "TrilinosResistanceOperator.h"
 
+#include <Eigen/QR>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -71,69 +73,45 @@ Teuchos::RCP<Tpetra_MultiVector> residual_from_basis(
   return residual;
 }
 
-bool solve_dense_system(
+/// @brief Solve the projected least-squares system of the RI loop.
+///
+/// Inner solves can return zero or dependent directions even for an
+/// invertible flow operator. As in ns_solver::ns_solver(), use rank-revealing
+/// QR and scale each direction, so its magnitude does not determine its rank.
+///
+/// @return false, with 'solution' unchanged, if the system or its solution is
+///   not finite.
+bool solve_projected_system(
     int active_size,
     int stride,
     const std::vector<double>& matrix,
     const std::vector<double>& rhs,
     std::vector<double>& solution)
 {
-  std::vector<double> a(active_size * active_size, 0.0);
-  std::vector<double> b(active_size, 0.0);
-
-  for (int row = 0; row < active_size; ++row) {
-    b[row] = rhs[row];
-    for (int column = 0; column < active_size; ++column) {
-      a[row * active_size + column] = matrix[row * stride + column];
+  Eigen::MatrixXd projection(active_size, active_size);
+  Eigen::VectorXd scale(active_size), projected_rhs(active_size);
+  for (int j = 0; j < active_size; ++j) {
+    const double diagonal = matrix[j * stride + j];
+    scale(j) = diagonal == 0.0 ? 1.0 : std::sqrt(diagonal);
+    projected_rhs(j) = rhs[j] / scale(j);
+  }
+  for (int k = 0; k < active_size; ++k) {
+    for (int j = 0; j < active_size; ++j) {
+      projection(j, k) = matrix[j * stride + k] / scale(j) / scale(k);
     }
   }
-
-  for (int pivot = 0; pivot < active_size; ++pivot) {
-    int pivot_row = pivot;
-    double pivot_value = std::abs(a[pivot * active_size + pivot]);
-    for (int row = pivot + 1; row < active_size; ++row) {
-      const double candidate = std::abs(a[row * active_size + pivot]);
-      if (candidate > pivot_value) {
-        pivot_value = candidate;
-        pivot_row = row;
-      }
-    }
-
-    if (pivot_value <= 1.0e-30) {
-      return false;
-    }
-
-    if (pivot_row != pivot) {
-      for (int column = pivot; column < active_size; ++column) {
-        std::swap(a[pivot * active_size + column],
-            a[pivot_row * active_size + column]);
-      }
-      std::swap(b[pivot], b[pivot_row]);
-    }
-
-    for (int row = pivot + 1; row < active_size; ++row) {
-      const double factor =
-          a[row * active_size + pivot] / a[pivot * active_size + pivot];
-      a[row * active_size + pivot] = 0.0;
-      for (int column = pivot + 1; column < active_size; ++column) {
-        a[row * active_size + column] -=
-            factor * a[pivot * active_size + column];
-      }
-      b[row] -= factor * b[pivot];
-    }
+  if (!projection.allFinite() || !projected_rhs.allFinite()) {
+    return false;
   }
 
-  std::vector<double> local_solution(active_size, 0.0);
-  for (int row = active_size - 1; row >= 0; --row) {
-    double value = b[row];
-    for (int column = row + 1; column < active_size; ++column) {
-      value -= a[row * active_size + column] * local_solution[column];
-    }
-    local_solution[row] = value / a[row * active_size + row];
+  const Eigen::VectorXd local_solution =
+      projection.completeOrthogonalDecomposition()
+          .solve(projected_rhs).cwiseQuotient(scale);
+  if (!local_solution.allFinite()) {
+    return false;
   }
-
   for (int i = 0; i < active_size; ++i) {
-    solution[i] = local_solution[i];
+    solution[i] = local_solution(i);
   }
   return true;
 }
@@ -507,7 +485,10 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   linear_solver.RI.itr = 0;
   linear_solver.RI.dB = 0.0;
 
-  if (initial_norm == 0.0) {
+  const double tolerance = std::max(
+      linear_solver.RI.absTol,
+      linear_solver.RI.relTol * initial_norm);
+  if (!std::isfinite(initial_norm) || initial_norm <= tolerance) {
     Tpetra_MultiVector zero_velocity(blocks.velocity_map, 1);
     Tpetra_MultiVector zero_pressure(blocks.pressure_map, 1);
     zero_velocity.putScalar(0.0);
@@ -515,7 +496,8 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
     block_topology_cache_->scatter(
         zero_velocity, zero_pressure, trilinos_->X);
     copy_solution_to_host(trilinos_, solution);
-    linear_solver.RI.success = true;
+    linear_solver.RI.fNorm = initial_norm;
+    linear_solver.RI.success = std::isfinite(initial_norm);
     reset_trilinos_state_after_solve(trilinos_);
     return;
   }
@@ -527,9 +509,6 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
 
   const int max_ri_iterations = linear_solver.RI.mItr;
   const int max_basis = 2 * max_ri_iterations;
-  const double tolerance = std::max(
-      linear_solver.RI.absTol,
-      linear_solver.RI.relTol * initial_norm);
   const double tolerance_squared = tolerance * tolerance;
 
   std::vector<Teuchos::RCP<Tpetra_MultiVector>> velocity_basis(
@@ -546,7 +525,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   double previous_ri_norm_squared = linear_solver.RI.fNorm;
   double ri_norm_squared = linear_solver.RI.fNorm;
   int active_basis = 0;
-  int completed_iteration = 0;
+  int completed_iterations = 0;
 
   Teuchos::Time ri_timer("Trilinos NS RI solve");
   ri_timer.start();
@@ -554,9 +533,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   for (int iteration = 0; iteration < max_ri_iterations; ++iteration) {
     const int pressure_index = 2 * iteration;
     const int velocity_index = pressure_index + 1;
-    active_basis = velocity_index + 1;
     previous_ri_norm_squared = ri_norm_squared;
-    completed_iteration = iteration;
 
     velocity_basis[iteration] = Teuchos::rcp(
         new Tpetra_MultiVector(blocks.velocity_map, 1));
@@ -647,50 +624,60 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
           dot(*continuity_images[row], *initial_continuity);
     }
 
-    if (solve_dense_system(
-            active_basis,
+    old_coefficients = coefficients;
+    if (!solve_projected_system(
+            2 * (iteration + 1),
             max_basis,
             dense_matrix,
             dense_rhs,
             coefficients)) {
-      old_coefficients = coefficients;
-    } else {
-      if (iteration == 0) {
-        throw std::runtime_error(
-            "[TrilinosBipartitionNS] ERROR: singular RI coefficient matrix.");
-      }
-      coefficients = old_coefficients;
-      active_basis -= 2;
       break;
     }
-
-    double projected_norm = 0.0;
-    for (int i = 0; i < active_basis; ++i) {
-      projected_norm += coefficients[i] * dense_rhs[i];
-    }
-    ri_norm_squared = std::max(
-        0.0, initial_norm * initial_norm - projected_norm);
 
     momentum_residual = residual_from_basis(
         *initial_momentum,
         momentum_images,
         coefficients,
-        active_basis);
+        2 * (iteration + 1));
     continuity_residual = residual_from_basis(
         *initial_continuity,
         continuity_images,
         coefficients,
-        active_basis);
+        2 * (iteration + 1));
 
-    if (ri_norm_squared < tolerance_squared) {
+    // Use the norm of the residual itself: ||r0||^2 - x.b loses its digits to
+    // cancellation. Keep the best correction if the projection cannot make
+    // progress. Rank loss alone is not failure.
+    const double residual_momentum_norm = norm2(*momentum_residual);
+    const double residual_continuity_norm = norm2(*continuity_residual);
+    const double residual_squared =
+        residual_momentum_norm * residual_momentum_norm +
+        residual_continuity_norm * residual_continuity_norm;
+    if (!std::isfinite(residual_squared) ||
+        residual_squared >= ri_norm_squared) {
+      coefficients = old_coefficients;
+      break;
+    }
+
+    // Only accepted projections contribute to the returned correction.
+    ri_norm_squared = residual_squared;
+    completed_iterations = iteration + 1;
+    active_basis = 2 * completed_iterations;
+    if (ri_norm_squared <= tolerance_squared) {
       linear_solver.RI.success = true;
       break;
     }
   }
 
+  continuity_residual = residual_from_basis(
+      *initial_continuity,
+      continuity_images,
+      coefficients,
+      active_basis);
+
   ri_timer.stop();
   linear_solver.RI.callD = ri_timer.totalElapsedTime();
-  linear_solver.RI.itr = completed_iteration;
+  linear_solver.RI.itr = completed_iterations;
 
   const double final_continuity_norm = norm2(*continuity_residual);
   if (ri_norm_squared > 0.0) {
