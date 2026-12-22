@@ -44,4 +44,12 @@ void add_bc_mul(const FSILS_lhsType& lhs, const BcopType op_Type, const Array<do
 ///   norm, starting from the first.
 void compute_coupled_face_norms(FSILS_lhsType& lhs, const int num_components);
 
+/// @brief Whether a solver applies the preconditioner of the coupled faces
+/// (BCOP_TYPE_PRE).
+///
+/// For solver studies only. The environment variable SV_FSILS_RBP overrides
+/// the default of every solver: 'on' or 'off'. If it is not set, 'by_default'
+/// is returned and nothing changes.
+bool use_coupled_face_preconditioner(const bool by_default);
+
 };

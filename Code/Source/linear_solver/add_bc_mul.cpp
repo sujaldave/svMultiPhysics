@@ -6,7 +6,9 @@
 #include "bcast.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
+#include <string>
 
 namespace add_bc_mul {
 
@@ -128,5 +130,17 @@ void compute_coupled_face_norms(FSILS_lhsType &lhs, const int num_components) {
       lhs.face[faIn].nS = squared_norms(faIn);
     }
   }
+}
+
+bool use_coupled_face_preconditioner(const bool by_default) {
+  static const char *setting = std::getenv("SV_FSILS_RBP");
+  if (setting == nullptr) {
+    return by_default;
+  }
+  const std::string value(setting);
+  if (value != "on" && value != "off") {
+    throw std::runtime_error("[add_bc_mul] SV_FSILS_RBP must be on or off");
+  }
+  return value == "on";
 }
 };

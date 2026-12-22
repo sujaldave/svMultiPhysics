@@ -20,6 +20,8 @@
 #include "Array3.h"
 
 #include <Eigen/QR>
+#include <cstdlib>
+#include <iostream>
 #include <math.h>
 
 namespace ns_solver {
@@ -377,6 +379,21 @@ void ns_solver(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_l
   dmsg << "ls.RI.dB: " << ls.RI.dB;
   dmsg << "ls.RI.fNorm: " << ls.RI.fNorm;
   #endif
+
+  // For solver studies: the time of the two inner solvers, as the Trilinos NS
+  // solver prints with SV_TRILINOS_BIPN_STATS.
+  static const bool print_stats = std::getenv("SV_FSILS_BIPN_STATS") != nullptr;
+  if (print_stats) {
+    double times[3] = {ls.RI.callD, ls.CG.callD, ls.GM.callD};
+    MPI_Allreduce(MPI_IN_PLACE, times, 3, MPI_DOUBLE, MPI_MAX, lhs.commu.comm);
+    if (lhs.commu.task == 0) {
+      std::cout << "BIPN_STATS total_s=" << times[0] << " cg_s=" << times[1]
+          << " gmres_s=" << times[2] << " cg_iterations=" << ls.CG.itr
+          << " gmres_iterations=" << ls.GM.itr << " ri_iterations=" << ls.RI.itr
+          << " ri_success=" << ls.RI.success << " initial_norm=" << ls.RI.iNorm
+          << " final_norm=" << ls.RI.fNorm << std::endl;
+    }
+  }
 
   for (int i = 0; i < nsd; i++) {
     for (int j = 0; j < Rmi.ncols(); j++) {

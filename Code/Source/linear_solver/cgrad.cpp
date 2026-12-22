@@ -53,6 +53,7 @@ void schur(FSILS_lhsType& lhs, FSILS_subLsType& ls, const int dof, const Array<d
   X = 0.0;
   P = R;
   int last_i = 0;
+  const bool precondition_faces = add_bc_mul::use_coupled_face_preconditioner(true);
 
   for (int i = 0; i < ls.mItr; i++) {
     #ifdef debug_schur
@@ -74,7 +75,7 @@ void schur(FSILS_lhsType& lhs, FSILS_subLsType& ls, const int dof, const Array<d
     spar_mul::fsils_spar_mul_sv_ss(lhs, lhs.rowPtr, lhs.colPtr, dof, G, L, P, GP, SP);
 
     for (auto& face : lhs.face) {
-      if (face.coupledFlag) {
+      if (face.coupledFlag && precondition_faces) {
         auto unCondU = GP;
         add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_PRE, unCondU, GP);
         break;

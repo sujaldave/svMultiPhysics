@@ -762,6 +762,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
           << " cg_calls=" << cg_calls << " cg_failures=" << cg_failures
           << " cg_true_residual_failures=" << cg_true_residual_failures
           << " gmres_iterations=" << linear_solver.GM.itr
+          << " ri_iterations=" << linear_solver.RI.itr
           << " cg_success=" << linear_solver.CG.success
           << " ri_success=" << linear_solver.RI.success
           << " initial_norm=" << linear_solver.RI.iNorm

@@ -129,6 +129,7 @@ void gmres(fsi_linear_solver::FSILS_lhsType &lhs,
   ls.success = false;
   double eps = 0.0;
   int last_i = 0;
+  const bool precondition_faces = add_bc_mul::use_coupled_face_preconditioner(true);
   X = 0.0;
 
   for (int l = 0; l < ls.mItr; l++) {
@@ -150,7 +151,7 @@ void gmres(fsi_linear_solver::FSILS_lhsType &lhs,
     }
 
     for (auto& face : lhs.face) {
-      if (face.coupledFlag) {
+      if (face.coupledFlag && precondition_faces) {
         auto u_slice = u.rslice(0);
         auto unCondU = u.rslice(0);
         add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_PRE, unCondU, u_slice);
@@ -198,7 +199,7 @@ void gmres(fsi_linear_solver::FSILS_lhsType &lhs,
       ls.itr = ls.itr + 1;
 
       for (auto& face : lhs.face) {
-        if (face.coupledFlag) {
+        if (face.coupledFlag && precondition_faces) {
           auto u_slice_1 = u.rslice(i+1);
           auto unCondU = u.rslice(i+1);
           add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_PRE, unCondU, u_slice_1);
@@ -455,7 +456,10 @@ void gmres_v(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_sub
   // coupled to svZeroD takes about one GMRES iteration less per solve while
   // both valves are closed (0.1 % less over a run), and the Newton residuals
   // are 15 % larger on average in that phase.
-  bool flag = false;
+  //
+  // For solver studies of the fluid equation, SV_FSILS_RBP=on sets 'flag'.
+  // There, dof - 1 components are all the components of the face vectors.
+  const bool flag = add_bc_mul::use_coupled_face_preconditioner(false);
   int nNo = lhs.nNo;
   int mynNo = lhs.mynNo;
   #ifdef debug_gmres_v
@@ -520,6 +524,13 @@ void gmres_v(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_sub
     err[0] = fsils_norm::fsi_ls_normv(dof, mynNo, lhs.commu, u.rslice(0));
     if (err[0] == 0.0) { 
       throw std::runtime_error("FSILS: A zero matrix norm has been computed. This is probably caused by ill-posed boundary conditions.");
+    }
+
+    // The GMRES iteration then measures the preconditioned residual, so the
+    // tolerance is relative to its initial norm, as in gmres().
+    if (l == 0 && flag) {
+      ls.iNorm = err[0];
+      eps = std::max(ls.absTol, ls.relTol*ls.iNorm);
     }
 
     u_slice = u.rslice(0) / err[0];
