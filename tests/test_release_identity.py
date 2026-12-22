@@ -12,6 +12,13 @@ from .conftest import (OVERSUBSCRIBE_FLAG, cmake_cache_path_for, cpp_exec,
                        read_cmake_cache_variable)
 
 
+def _init_test_repo(source):
+    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    for key in ("commit.gpgSign", "tag.gpgSign"):
+        subprocess.run(["git", "-C", str(source), "config", "--local", key, "false"],
+                       check=True)
+
+
 def test_release_manifest_and_tag_must_match(tmp_path):
     source = tmp_path / "source"
     module_dir = source / "Code" / "CMake"
@@ -29,7 +36,7 @@ def test_release_manifest_and_tag_must_match(tmp_path):
         '  message(FATAL_ERROR "Incorrect release version")\n'
         'endif()\n'
     )
-    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    _init_test_repo(source)
     subprocess.run(["git", "-C", str(source), "add", "."], check=True)
     subprocess.run(["git", "-C", str(source), "-c", "user.name=Test",
                     "-c", "user.email=test@example.com", "commit", "-qm", "fixture"], check=True)
@@ -92,6 +99,36 @@ def test_top_level_build_forwards_deferred_tag_option():
     assert "-DSV_PACKAGE_VERSION:STRING=${SV_PACKAGE_VERSION}" not in cmake_lists
 
 
+@pytest.mark.parametrize("git_metadata", ["none", "directory", "file"])
+def test_unresolved_git_head(tmp_path, git_metadata):
+    source = tmp_path / "source"
+    module_dir = source / "Code" / "CMake"
+    module_dir.mkdir(parents=True)
+    repo = Path(__file__).resolve().parents[1]
+    module = module_dir / "SimVascularReleaseIdentity.cmake"
+    shutil.copyfile(repo / "Code/CMake/SimVascularReleaseIdentity.cmake", module)
+    (source / "release.json").write_text(json.dumps({
+        "major": 1, "minor": 0, "patch": 0, "build": 2,
+    }))
+    if git_metadata == "directory":
+        _init_test_repo(source)
+    elif git_metadata == "file":
+        subprocess.run(["git", "init", "-q", "--separate-git-dir",
+                        str(tmp_path / "git-dir"), str(source)], check=True)
+
+    result = subprocess.run(["cmake", "-P", str(module)],
+                            capture_output=True, text=True)
+    if git_metadata == "none":
+        assert result.returncode == 0, result.stderr
+        assert "svMultiPhysics source: unknown (unknown)" in result.stdout
+    else:
+        git = subprocess.run(["git", "-C", str(source), "rev-parse", "--verify", "HEAD"],
+                             capture_output=True, text=True)
+        assert result.returncode != 0
+        assert "Cannot resolve Git HEAD" in result.stderr
+        assert git.stderr.strip() and git.stderr.strip() in result.stderr
+
+
 def test_developer_build_prefers_matching_release_tag(tmp_path):
     source = tmp_path / "source"
     module_dir = source / "Code" / "CMake"
@@ -104,7 +141,7 @@ def test_developer_build_prefers_matching_release_tag(tmp_path):
     }))
     check = source / "check.cmake"
     check.write_text(f'include("{module_dir / "SimVascularReleaseIdentity.cmake"}")\n')
-    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    _init_test_repo(source)
     subprocess.run(["git", "-C", str(source), "add", "."], check=True)
     subprocess.run(["git", "-C", str(source), "-c", "user.name=Test",
                     "-c", "user.email=test@example.com", "commit", "-qm", "fixture"], check=True)
@@ -176,7 +213,7 @@ def test_new_commit_reconfigures_reused_build(tmp_path):
         f'include("{module_dir / "SimVascularReleaseIdentity.cmake"}")\n'
         'file(WRITE "${CMAKE_BINARY_DIR}/identity.txt" "${SV_SOURCE_COMMIT}")\n'
     )
-    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    _init_test_repo(source)
     subprocess.run(["git", "-C", str(source), "add", "."], check=True)
     commit = ["git", "-C", str(source), "-c", "user.name=Test",
               "-c", "user.email=test@example.com", "commit", "-qm"]
