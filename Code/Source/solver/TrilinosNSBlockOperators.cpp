@@ -35,13 +35,11 @@ struct CopyCrsValuesFunctor
   NSLocalMatrixDevice source_matrix;
   NSLocalMatrixDevice destination_matrix;
   NSOffsetView source_offsets;
-  NSOffsetView destination_offsets;
 
   KOKKOS_INLINE_FUNCTION
   void operator()(const std::size_t i) const
   {
-    destination_matrix.values(destination_offsets(i)) =
-        source_matrix.values(source_offsets(i));
+    destination_matrix.values(i) = source_matrix.values(source_offsets(i));
   }
 };
 
@@ -88,6 +86,63 @@ bool same_map(const Teuchos::RCP<const Tpetra_Map>& left,
     left->isSameAs(*right);
 }
 
+/// @brief Local graph of one block of the full matrix, and the position of
+/// each of its entries in the values of the full matrix.
+struct BlockPattern
+{
+  Tpetra_CrsGraph::local_graph_device_type graph;
+  NSOffsetView source_offsets;
+};
+
+/// @brief Extract the block with the given rows and columns.
+///
+/// @param full    Local graph of the full matrix.
+/// @param rows    Rows of the full matrix that are the rows of the block.
+/// @param columns For each column of the full matrix, its column in the
+///                block, or -1 if it is not in the block.
+template <class HostGraph>
+BlockPattern extract_block_pattern(const HostGraph& full, const std::vector<LO>& rows, const std::vector<LO>& columns)
+{
+  using LocalGraph = Tpetra_CrsGraph::local_graph_device_type;
+  using RowMap = typename LocalGraph::row_map_type::non_const_type;
+  using Entries = typename LocalGraph::entries_type::non_const_type;
+  using Policy = Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>;
+  const std::size_t num_rows = rows.size();
+
+  RowMap row_map("svmp_ns_block_row_map", num_rows + 1);
+  auto row_map_host = Kokkos::create_mirror_view(row_map);
+  std::size_t count = 0;
+  Kokkos::parallel_scan("svmp_ns_block_count", Policy(0, num_rows),
+      [&](const std::size_t i, std::size_t& position, const bool final) {
+        if (final) row_map_host(i) = position;
+        for (auto entry = full.row_map(rows[i]); entry < full.row_map(rows[i] + 1); ++entry) {
+          if (columns[full.entries(entry)] >= 0) ++position;
+        }
+      }, count);
+  row_map_host(num_rows) = count;
+
+  Entries entries(Kokkos::view_alloc(Kokkos::WithoutInitializing, "svmp_ns_block_entries"), count);
+  NSOffsetView source_offsets(Kokkos::view_alloc(Kokkos::WithoutInitializing, "svmp_ns_block_offsets"), count);
+  auto entries_host = Kokkos::create_mirror_view(entries);
+  auto source_offsets_host = Kokkos::create_mirror_view(source_offsets);
+  Kokkos::parallel_for("svmp_ns_block_fill", Policy(0, num_rows), [&](const std::size_t i) {
+    std::size_t position = row_map_host(i);
+    for (auto entry = full.row_map(rows[i]); entry < full.row_map(rows[i] + 1); ++entry) {
+      const LO column = columns[full.entries(entry)];
+      if (column >= 0) {
+        entries_host(position) = column;
+        source_offsets_host(position) = entry;
+        ++position;
+      }
+    }
+  });
+
+  Kokkos::deep_copy(row_map, row_map_host);
+  Kokkos::deep_copy(entries, entries_host);
+  Kokkos::deep_copy(source_offsets, source_offsets_host);
+  return {LocalGraph(entries, row_map), source_offsets};
+}
+
 } // namespace
 
 class TrilinosNSBlockTopologyCache::Implementation
@@ -95,10 +150,10 @@ class TrilinosNSBlockTopologyCache::Implementation
   public:
     using offset_view_type = NSOffsetView;
 
+    /// Position in the values of the full matrix of each value of a block.
     struct ValuePlan
     {
       offset_view_type source_offsets;
-      offset_view_type destination_offsets;
     };
 
     bool initialized = false;
@@ -131,56 +186,6 @@ class TrilinosNSBlockTopologyCache::Implementation
         same_map(full_map, matrix.getRowMap());
     }
 
-    static ValuePlan make_value_plan(
-        const std::vector<std::size_t>& source,
-        const std::vector<std::size_t>& destination,
-        const char* label)
-    {
-      if (source.size() != destination.size()) {
-        throw std::runtime_error(
-            "[TrilinosNSBlockTopologyCache] ERROR: invalid value-copy plan.");
-      }
-
-      ValuePlan plan;
-      plan.source_offsets = offset_view_type(
-          std::string(label) + "_source", source.size());
-      plan.destination_offsets = offset_view_type(
-          std::string(label) + "_destination", destination.size());
-      auto source_host = Kokkos::create_mirror_view(plan.source_offsets);
-      auto destination_host =
-          Kokkos::create_mirror_view(plan.destination_offsets);
-      for (std::size_t i = 0; i < source.size(); ++i) {
-        source_host(i) = source[i];
-        destination_host(i) = destination[i];
-      }
-      Kokkos::deep_copy(plan.source_offsets, source_host);
-      Kokkos::deep_copy(plan.destination_offsets, destination_host);
-      return plan;
-    }
-
-    static std::size_t find_block_offset(
-        const Tpetra_CrsGraph& graph, GO row_gid, GO column_gid)
-    {
-      const LO row_lid = graph.getRowMap()->getLocalElement(row_gid);
-      const LO column_lid = graph.getColMap()->getLocalElement(column_gid);
-      if (row_lid == Teuchos::OrdinalTraits<LO>::invalid() ||
-          column_lid == Teuchos::OrdinalTraits<LO>::invalid()) {
-        throw std::runtime_error(
-            "[TrilinosNSBlockTopologyCache] ERROR: block graph map lookup failed.");
-      }
-
-      const auto local_graph = graph.getLocalGraphHost();
-      const auto begin = local_graph.row_map(row_lid);
-      const auto end = local_graph.row_map(row_lid + 1);
-      for (std::size_t entry = begin; entry < end; ++entry) {
-        if (local_graph.entries(entry) == column_lid) {
-          return entry;
-        }
-      }
-      throw std::runtime_error(
-          "[TrilinosNSBlockTopologyCache] ERROR: block graph entry lookup failed.");
-    }
-
     static void refresh_values(
         const Tpetra_CrsMatrix& source,
         Tpetra_CrsMatrix& destination,
@@ -190,7 +195,6 @@ class TrilinosNSBlockTopologyCache::Implementation
       const auto source_matrix = source.getLocalMatrixDevice();
       auto destination_matrix = destination.getLocalMatrixDevice();
       const auto source_offsets = plan.source_offsets;
-      const auto destination_offsets = plan.destination_offsets;
       const std::size_t count = source_offsets.extent(0);
       Kokkos::parallel_for(
           label,
@@ -198,8 +202,7 @@ class TrilinosNSBlockTopologyCache::Implementation
           CopyCrsValuesFunctor{
               source_matrix,
               destination_matrix,
-              source_offsets,
-              destination_offsets});
+              source_offsets});
     }
 
     void reset()
@@ -261,81 +264,60 @@ bool TrilinosNSBlockTopologyCache::ensure(
   const auto local_gids = cache.full_map->getLocalElementList();
   const GO index_base = cache.full_map->getIndexBase();
 
-  std::vector<GO> velocity_gids;
-  std::vector<GO> pressure_gids;
-  velocity_gids.reserve(local_gids.size());
-  pressure_gids.reserve(local_gids.size());
-  for (const GO gid : local_gids) {
-    const int component = dof_component(gid, index_base, dof);
+  // Rows of the blocks: the velocity and pressure rows of the full matrix, in
+  // the same order.
+  std::vector<GO> velocity_gids, pressure_gids;
+  std::vector<LO> velocity_rows, pressure_rows;
+  for (std::size_t row = 0; row < static_cast<std::size_t>(local_gids.size()); ++row) {
+    const int component = dof_component(local_gids[row], index_base, dof);
     if (component < nsd) {
-      velocity_gids.push_back(gid);
+      velocity_gids.push_back(local_gids[row]);
+      velocity_rows.push_back(static_cast<LO>(row));
     } else if (component == nsd) {
-      pressure_gids.push_back(gid);
+      pressure_gids.push_back(local_gids[row]);
+      pressure_rows.push_back(static_cast<LO>(row));
     }
   }
-
   cache.velocity_map = make_submap(cache.full_map, velocity_gids);
   cache.pressure_map = make_submap(cache.full_map, pressure_gids);
-  const std::size_t max_entries = static_cast<std::size_t>(
-      full_matrix.getGlobalMaxNumRowEntries());
-  cache.A_graph = Teuchos::rcp(
-      new Tpetra_CrsGraph(cache.velocity_map, max_entries));
-  cache.B_graph = Teuchos::rcp(
-      new Tpetra_CrsGraph(cache.velocity_map, max_entries));
-  cache.C_graph = Teuchos::rcp(
-      new Tpetra_CrsGraph(cache.pressure_map, max_entries));
-  cache.L_graph = Teuchos::rcp(
-      new Tpetra_CrsGraph(cache.pressure_map, max_entries));
 
-  const auto full_local_graph =
-      full_matrix.getCrsGraph()->getLocalGraphHost();
+  // Columns of the blocks, also in the order of the full matrix. The entries
+  // of each block row then stay sorted.
   const auto full_column_map = full_matrix.getColMap();
-  for (std::size_t local_row = 0;
-       local_row < full_matrix.getLocalNumRows(); ++local_row) {
-    const GO row_gid = cache.full_map->getGlobalElement(
-        static_cast<LO>(local_row));
-    const int row_component = dof_component(row_gid, index_base, dof);
-    const bool row_is_velocity = row_component < nsd;
-    const bool row_is_pressure = row_component == nsd;
-    if (!row_is_velocity && !row_is_pressure) {
-      continue;
-    }
-
-    Teuchos::Array<GO> velocity_columns;
-    Teuchos::Array<GO> pressure_columns;
-    const std::size_t begin = full_local_graph.row_map(local_row);
-    const std::size_t end = full_local_graph.row_map(local_row + 1);
-    for (std::size_t entry = begin; entry < end; ++entry) {
-      const GO column_gid = full_column_map->getGlobalElement(
-          full_local_graph.entries(entry));
-      const int component = dof_component(column_gid, index_base, dof);
-      if (component < nsd) {
-        velocity_columns.push_back(column_gid);
-      } else if (component == nsd) {
-        pressure_columns.push_back(column_gid);
-      }
-    }
-    if (row_is_velocity) {
-      if (!velocity_columns.empty()) {
-        cache.A_graph->insertGlobalIndices(row_gid, velocity_columns());
-      }
-      if (!pressure_columns.empty()) {
-        cache.B_graph->insertGlobalIndices(row_gid, pressure_columns());
-      }
-    } else {
-      if (!velocity_columns.empty()) {
-        cache.C_graph->insertGlobalIndices(row_gid, velocity_columns());
-      }
-      if (!pressure_columns.empty()) {
-        cache.L_graph->insertGlobalIndices(row_gid, pressure_columns());
-      }
+  const auto column_gids = full_column_map->getLocalElementList();
+  std::vector<GO> velocity_column_gids, pressure_column_gids;
+  std::vector<LO> velocity_column(column_gids.size(), -1);
+  std::vector<LO> pressure_column(column_gids.size(), -1);
+  for (std::size_t column = 0; column < static_cast<std::size_t>(column_gids.size()); ++column) {
+    const int component = dof_component(column_gids[column], index_base, dof);
+    if (component < nsd) {
+      velocity_column[column] = static_cast<LO>(velocity_column_gids.size());
+      velocity_column_gids.push_back(column_gids[column]);
+    } else if (component == nsd) {
+      pressure_column[column] = static_cast<LO>(pressure_column_gids.size());
+      pressure_column_gids.push_back(column_gids[column]);
     }
   }
+  const auto velocity_column_map = make_submap(cache.full_map, velocity_column_gids);
+  const auto pressure_column_map = make_submap(cache.full_map, pressure_column_gids);
 
-  cache.A_graph->fillComplete(cache.velocity_map, cache.velocity_map);
-  cache.B_graph->fillComplete(cache.pressure_map, cache.velocity_map);
-  cache.C_graph->fillComplete(cache.velocity_map, cache.pressure_map);
-  cache.L_graph->fillComplete(cache.pressure_map, cache.pressure_map);
+  const auto full_graph = full_matrix.getCrsGraph()->getLocalGraphHost();
+  auto extract = [&](Teuchos::RCP<Tpetra_CrsGraph>& graph, Implementation::ValuePlan& plan,
+      const std::vector<LO>& rows, const std::vector<LO>& columns,
+      const Teuchos::RCP<const Tpetra_Map>& row_map, const Teuchos::RCP<const Tpetra_Map>& column_map,
+      const Teuchos::RCP<const Tpetra_Map>& domain_map) {
+    BlockPattern block = extract_block_pattern(full_graph, rows, columns);
+    graph = Teuchos::rcp(new Tpetra_CrsGraph(block.graph, row_map, column_map, domain_map, row_map));
+    plan.source_offsets = block.source_offsets;
+  };
+  extract(cache.A_graph, cache.A_plan, velocity_rows, velocity_column,
+      cache.velocity_map, velocity_column_map, cache.velocity_map);
+  extract(cache.B_graph, cache.B_plan, velocity_rows, pressure_column,
+      cache.velocity_map, pressure_column_map, cache.pressure_map);
+  extract(cache.C_graph, cache.C_plan, pressure_rows, velocity_column,
+      cache.pressure_map, velocity_column_map, cache.velocity_map);
+  extract(cache.L_graph, cache.L_plan, pressure_rows, pressure_column,
+      cache.pressure_map, pressure_column_map, cache.pressure_map);
 
   cache.velocity_importer = Teuchos::rcp(
       new Tpetra_Import(cache.full_map, cache.velocity_map));
@@ -346,57 +328,6 @@ bool TrilinosNSBlockTopologyCache::ensure(
   cache.pressure_exporter = Teuchos::rcp(
       new Tpetra_Export(cache.pressure_map, cache.full_map));
 
-  std::vector<std::size_t> A_source, A_destination;
-  std::vector<std::size_t> B_source, B_destination;
-  std::vector<std::size_t> C_source, C_destination;
-  std::vector<std::size_t> L_source, L_destination;
-  for (std::size_t local_row = 0;
-       local_row < full_matrix.getLocalNumRows(); ++local_row) {
-    const GO row_gid = cache.full_map->getGlobalElement(
-        static_cast<LO>(local_row));
-    const int row_component = dof_component(row_gid, index_base, dof);
-    const bool row_is_velocity = row_component < nsd;
-    const bool row_is_pressure = row_component == nsd;
-    if (!row_is_velocity && !row_is_pressure) {
-      continue;
-    }
-    const std::size_t begin = full_local_graph.row_map(local_row);
-    const std::size_t end = full_local_graph.row_map(local_row + 1);
-    for (std::size_t entry = begin; entry < end; ++entry) {
-      const GO column_gid = full_column_map->getGlobalElement(
-          full_local_graph.entries(entry));
-      const int column_component =
-          dof_component(column_gid, index_base, dof);
-      const bool column_is_velocity = column_component < nsd;
-      const bool column_is_pressure = column_component == nsd;
-      if (row_is_velocity && column_is_velocity) {
-        A_source.push_back(entry);
-        A_destination.push_back(Implementation::find_block_offset(
-            *cache.A_graph, row_gid, column_gid));
-      } else if (row_is_velocity && column_is_pressure) {
-        B_source.push_back(entry);
-        B_destination.push_back(Implementation::find_block_offset(
-            *cache.B_graph, row_gid, column_gid));
-      } else if (row_is_pressure && column_is_velocity) {
-        C_source.push_back(entry);
-        C_destination.push_back(Implementation::find_block_offset(
-            *cache.C_graph, row_gid, column_gid));
-      } else if (row_is_pressure && column_is_pressure) {
-        L_source.push_back(entry);
-        L_destination.push_back(Implementation::find_block_offset(
-            *cache.L_graph, row_gid, column_gid));
-      }
-    }
-  }
-
-  cache.A_plan = Implementation::make_value_plan(
-      A_source, A_destination, "svmp_ns_A_plan");
-  cache.B_plan = Implementation::make_value_plan(
-      B_source, B_destination, "svmp_ns_B_plan");
-  cache.C_plan = Implementation::make_value_plan(
-      C_source, C_destination, "svmp_ns_C_plan");
-  cache.L_plan = Implementation::make_value_plan(
-      L_source, L_destination, "svmp_ns_L_plan");
   cache.initialized = true;
   ++cache.generation;
   return true;

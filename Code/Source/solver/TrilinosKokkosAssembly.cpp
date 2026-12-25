@@ -131,20 +131,20 @@ MeshData& mesh_data(Cache& cache, const ComMod& com_mod, const mshType& lM, cons
   }
 
   for (int e = 0; e < nEl; ++e) {
-    const int dmn = domain_of(e);
-    h_domain(e) = dmn;
+    h_domain(e) = domain_of(e);
+  }
 
+  // Positions of the element values in the matrix. The loop runs on several
+  // threads, so a missing entry is reported after it.
+  int num_missing = 0;
+  Kokkos::parallel_reduce("svmp_element_offsets", Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(0, nEl),
+      [&](const int e, int& missing) {
     for (int a = 0; a < eNoN; ++a) {
-      const int node = lM.IEN(a, e);
-      h_ien(e, a) = node;
-      for (int i = 0; i < nsd; ++i) {
-        xl(i, a) = com_mod.x(i, node);
-      }
+      h_ien(e, a) = lM.IEN(a, e);
     }
-    if (dmn < 0) {
-      continue;
+    if (h_domain(e) < 0) {
+      return;
     }
-
     for (int a = 0; a < eNoN; ++a) {
       for (int i = 0; i < dof; ++i) {
         h_rhs(e, a * dof + i) = topology.rhs_lid(h_ien(e, a), i);
@@ -152,7 +152,8 @@ MeshData& mesh_data(Cache& cache, const ComMod& com_mod, const mshType& lM, cons
       for (int b = 0; b < eNoN; ++b) {
         const int k = topology.find_entry(h_ien(e, a), h_ien(e, b));
         if (k < 0) {
-          throw std::runtime_error("[trilinos_kokkos] An element node pair is not in the matrix sparsity pattern.");
+          ++missing;
+          continue;
         }
         if (fresh.direct) {
           const LO* pos = topology.entry_offsets(k);
@@ -162,6 +163,21 @@ MeshData& mesh_data(Cache& cache, const ComMod& com_mod, const mshType& lM, cons
         } else {
           h_entries(e, a * eNoN + b) = k;
         }
+      }
+    }
+  }, num_missing);
+  if (num_missing > 0) {
+    throw std::runtime_error("[trilinos_kokkos] An element node pair is not in the matrix sparsity pattern.");
+  }
+
+  // The geometry functions use Array, whose counters are not thread-safe.
+  for (int e = 0; e < nEl; ++e) {
+    if (h_domain(e) < 0) {
+      continue;
+    }
+    for (int a = 0; a < eNoN; ++a) {
+      for (int i = 0; i < nsd; ++i) {
+        xl(i, a) = com_mod.x(i, h_ien(e, a));
       }
     }
 

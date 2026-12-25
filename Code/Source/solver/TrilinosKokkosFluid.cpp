@@ -96,7 +96,8 @@ bool assemble_fluid(ComMod& com_mod, const mshType& lM, const SolutionStates& so
   const auto& Bf = com_mod.Bf;
   const int tnNo = com_mod.tnNo;
   auto& host = state_for_upload(cache, tnNo, 10);
-  for (int node = 0; node < tnNo; ++node) {
+  Kokkos::parallel_for("svmp_fluid_nodal_state", Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(0, tnNo),
+      [&](const int node) {
     for (int i = 0; i < 3; ++i) {
       host(node, i) = Ag(i, node);
       host(node, 3 + i) = Bf(i, node);
@@ -104,7 +105,7 @@ bool assemble_fluid(ComMod& com_mod, const mshType& lM, const SolutionStates& so
     for (int i = 0; i < 4; ++i) {
       host(node, 6 + i) = Yg(i, node);
     }
-  }
+  });
   upload_state(cache);
 
   // Parameters of each domain.

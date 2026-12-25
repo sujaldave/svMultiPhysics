@@ -944,6 +944,9 @@ class TrilinosLinearAlgebra::TrilinosImpl {
   private:
     Teuchos::RCP<Trilinos> trilinos_;
 
+    /// @brief Copy the solution R_ to com_mod.R, in local node order.
+    void copy_solution(ComMod& com_mod) const;
+
     /// @brief Solve with the NS bi-partition solver (LS type="NS").
     /// fsils_assembled: the system was assembled by FSILS (Val and R).
     void solve_bipartition(ComMod& com_mod, eqType& lEq, bool fsils_assembled);
@@ -1176,6 +1179,18 @@ void TrilinosLinearAlgebra::TrilinosImpl::set_preconditioner(consts::Preconditio
   preconditioner_ = prec_type;
 }
 
+void TrilinosLinearAlgebra::TrilinosImpl::copy_solution(ComMod& com_mod) const
+{
+  const int num_dof = com_mod.R.nrows();
+  Kokkos::parallel_for("svmp_copy_solution", Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(0, com_mod.tnNo),
+      [&](const int a) {
+    const int node = com_mod.lhs.map(a);
+    for (int i = 0; i < num_dof; i++) {
+      com_mod.R(i,a) = R_(i,node);
+    }
+  });
+}
+
 /// @brief Solve a system of linear equations assembled by fsils.
 void TrilinosLinearAlgebra::TrilinosImpl::solve(ComMod& com_mod, eqType& lEq, const Vector<int>& incL, 
     const Vector<double>& res)
@@ -1214,11 +1229,7 @@ void TrilinosLinearAlgebra::TrilinosImpl::solve(ComMod& com_mod, eqType& lEq, co
                          lEq.FSILS.RI.success, solver_type, lEq.FSILS.RI.relTol,
                          lEq.FSILS.RI.mItr, lEq.FSILS.RI.sD, prec_type);
 
-  for (int a = 0; a < com_mod.tnNo; a++) {
-    for (int i = 0; i < com_mod.R.nrows(); i++) {
-      com_mod.R(i,a) = R_(i,com_mod.lhs.map(a));
-    }
-  } 
+  copy_solution(com_mod);
 }
 
 /// @brief Solve with the Navier-Stokes bi-partition (RI) solver, the Trilinos
@@ -1241,11 +1252,7 @@ void TrilinosLinearAlgebra::TrilinosImpl::solve_bipartition(ComMod& com_mod, eqT
     ns_solver.solve_assembled(lEq, R_.data(), W_.data());
   }
 
-  for (int a = 0; a < com_mod.tnNo; a++) {
-    for (int i = 0; i < com_mod.R.nrows(); i++) {
-      com_mod.R(i,a) = R_(i,com_mod.lhs.map(a));
-    }
-  }
+  copy_solution(com_mod);
 }
 
 /// @brief Solve a system of linear equations assembled by Trilinos.
@@ -1285,9 +1292,5 @@ void TrilinosLinearAlgebra::TrilinosImpl::solve_assembled(ComMod& com_mod, eqTyp
                   lEq.FSILS.RI.relTol, lEq.FSILS.RI.mItr, lEq.FSILS.RI.sD,
                   prec_type, assembled);
 
-  for (int a = 0; a < com_mod.tnNo; a++) {
-    for (int i = 0; i < com_mod.R.nrows(); i++) {
-      com_mod.R(i,a) = R_(i,com_mod.lhs.map(a));
-    }
-  }
+  copy_solution(com_mod);
 }

@@ -135,7 +135,10 @@ bool Topology::ensure(const Teuchos::RCP<const Teuchos::Comm<int>>& comm, int nu
   };
 
   owned_graph_ = Teuchos::rcp(new Tpetra_CrsGraph(map_, row_entries(map_)));
-  overlap_graph_ = Teuchos::rcp(new Tpetra_CrsGraph(ghost_map_, row_entries(ghost_map_)));
+  // On one process no row is shared, and both graphs are the same.
+  overlap_is_owned_ = (comm_size_ == 1);
+  overlap_graph_ = overlap_is_owned_ ? owned_graph_
+      : Teuchos::rcp(new Tpetra_CrsGraph(ghost_map_, row_entries(ghost_map_)));
 
   // Rows of ghost nodes go into the owned graph as nonlocal entries and are
   // merged with the owning process at fillComplete().
@@ -153,16 +156,19 @@ bool Topology::ensure(const Teuchos::RCP<const Teuchos::Comm<int>>& comm, int nu
     for (int d = 0; d < dof; ++d) {
       const GO row_gid = static_cast<GO>(ltg_unsorted_[n]) * dof + d;
       owned_graph_->insertGlobalIndices(row_gid, row_cols);
-      overlap_graph_->insertGlobalIndices(row_gid, row_cols);
+      if (!overlap_is_owned_) {
+        overlap_graph_->insertGlobalIndices(row_gid, row_cols);
+      }
     }
   }
 
   owned_graph_->fillComplete();
-  overlap_graph_->fillComplete(map_, map_);
+  if (!overlap_is_owned_) {
+    overlap_graph_->fillComplete(map_, map_);
+  }
 
   importer_ = Teuchos::rcp(new Tpetra_Import(map_, ghost_map_));
   exporter_ = Teuchos::rcp(new Tpetra_Export(ghost_map_, map_));
-  overlap_is_owned_ = (comm_size_ == 1);
 
   // Overlap vector position of every (node, component).
   rhs_lids_.resize(static_cast<std::size_t>(num_nodes) * dof);
@@ -185,7 +191,18 @@ bool Topology::ensure(const Teuchos::RCP<const Teuchos::Comm<int>>& comm, int nu
   }
   entry_offsets_.resize(static_cast<std::size_t>(nnz) * dof * dof);
 
+  // Local column of each (node, component). The loop below runs on several
+  // threads, so it only reads and a missing entry is reported after it.
+  std::vector<LO> column_lids(static_cast<std::size_t>(num_nodes) * dof);
   for (int n = 0; n < num_nodes; ++n) {
+    for (int d = 0; d < dof; ++d) {
+      column_lids[n * dof + d] = col_map->getLocalElement(static_cast<GO>(ltg_unsorted_[n]) * dof + d);
+    }
+  }
+
+  int num_missing = 0;
+  Kokkos::parallel_reduce("svmp_entry_offsets", Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(0, num_nodes),
+      [&](const int n, int& missing) {
     for (int i = 0; i < dof; ++i) {
       const LO row = rhs_lids_[n * dof + i];
       const auto row_begin = graph.row_map(row);
@@ -195,17 +212,21 @@ bool Topology::ensure(const Teuchos::RCP<const Teuchos::Comm<int>>& comm, int nu
       const bool sorted = std::is_sorted(cols_begin, cols_end);
 
       for (int k = row_ptr_[n]; k < row_ptr_[n + 1]; ++k) {
-        const GO col_node = ltg_unsorted_[col_ptr_[k]];
         for (int j = 0; j < dof; ++j) {
-          const LO col = col_map->getLocalElement(col_node * dof + j);
+          const LO col = column_lids[static_cast<std::size_t>(col_ptr_[k]) * dof + j];
           const LO* found = sorted ? std::lower_bound(cols_begin, cols_end, col) : std::find(cols_begin, cols_end, col);
           if (found == cols_end || *found != col) {
-            missing_entry(n, col_ptr_[k]);
+            ++missing;
+            continue;
           }
           entry_offsets_[(static_cast<std::size_t>(k) * dof + i) * dof + j] = static_cast<LO>(found - graph.entries.data());
         }
       }
     }
+  }, num_missing);
+  if (num_missing > 0) {
+    throw std::runtime_error("[trilinos_assembly::Topology] " + std::to_string(num_missing) +
+        " matrix entries are not in the sparsity pattern.");
   }
 
   generation_ = next_generation;

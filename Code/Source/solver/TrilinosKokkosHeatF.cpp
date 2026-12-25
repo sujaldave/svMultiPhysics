@@ -69,13 +69,14 @@ bool assemble_heatf(ComMod& com_mod, const mshType& lM, const SolutionStates& so
   const int s = eq.s;
   const int tnNo = com_mod.tnNo;
   auto& host = state_for_upload(cache, tnNo, 5);
-  for (int node = 0; node < tnNo; ++node) {
+  Kokkos::parallel_for("svmp_heatf_nodal_state", Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(0, tnNo),
+      [&](const int node) {
     host(node, 0) = Ag(s, node);
     host(node, 1) = Yg(0, node);
     host(node, 2) = Yg(1, node);
     host(node, 3) = Yg(2, node);
     host(node, 4) = Yg(s, node);
-  }
+  });
   upload_state(cache);
 
   // Parameters of each domain.
