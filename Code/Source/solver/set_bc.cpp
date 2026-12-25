@@ -783,12 +783,16 @@ void set_bc_cpl(ComMod& com_mod, CmMod& cm_mod, const SolutionStates& solutions)
       int iFa = bc.iFa;
       int iM  = bc.iM;
    
-      // recalculate the coupled area
+      // The area and the boundary profile were computed at the start of the
+      // simulation (baf_ini). They only change if the mesh moves.
       faceType& lFa = com_mod.msh[iM].fa[iFa];
-      Vector<double> sA(com_mod.tnNo);
-      sA = 1.0;
-      double area = all_fun::integ(com_mod, cm_mod, lFa, sA, solutions, false);
-      baf_ini_ns::bc_ini(com_mod, cm_mod, eq.bc[iBc], lFa, solutions);
+      double area = lFa.area;
+      if (com_mod.mvMsh) {
+        Vector<double> sA(com_mod.tnNo);
+        sA = 1.0;
+        area = all_fun::integ(com_mod, cm_mod, lFa, sA, solutions, false);
+        baf_ini_ns::bc_ini(com_mod, cm_mod, eq.bc[iBc], lFa, solutions);
+      }
 
       int ptr = bc.cplBCptr;
 

@@ -406,6 +406,37 @@ double integ(const ComMod& com_mod, const CmMod& cm_mod, int iM, const Array<dou
 }
 ///////////////////////////////////////////////////////////////////////////
 
+namespace {
+
+/// @brief Jacobian determinant of an element that fills the space (as many
+/// parametric as spatial dimensions) at Gauss point 'g'.
+///
+/// Computes the same value as nn::gnn(), without the other results and without
+/// temporary arrays, for loops over all elements that only need the volume.
+//
+double volume_element_jacobian(const int nsd, const int eNoN, const Array3<double>& Nxi, const int g,
+    const Array<double>& x)
+{
+  double xXi[3][3] = {};
+
+  for (int a = 0; a < eNoN; a++) {
+    for (int i = 0; i < nsd; i++) {
+      for (int j = 0; j < nsd; j++) {
+        xXi[i][j] = xXi[i][j] + x(i,a)*Nxi(j,a,g);
+      }
+    }
+  }
+
+  if (nsd == 2) {
+    return xXi[0][0]*xXi[1][1] - xXi[0][1]*xXi[1][0];
+  }
+
+  return xXi[0][0]*xXi[1][1]*xXi[2][2] + xXi[0][1]*xXi[1][2]*xXi[2][0] + xXi[0][2]*xXi[1][0]*xXi[2][1] -
+         xXi[0][0]*xXi[1][2]*xXi[2][1] - xXi[0][1]*xXi[1][0]*xXi[2][2] - xXi[0][2]*xXi[1][1]*xXi[2][0];
+}
+
+} // namespace
+
 /// @brief This routine integrated a scalar field over a particular domain.
 ///
 /// Note that 'l' and 'u' should be 0-based and are used to index into 's'.
@@ -526,6 +557,7 @@ double integ(const ComMod& com_mod, const CmMod& cm_mod, int dId, const Array<do
       Vector<double> sl(eNoN); 
       Array<double> tmps(nsd,insd);
       Array<double> tmp(nsd,nsd);
+      const bool fills_space = !msh.lShl && insd == nsd;
 
       for (int e = 0; e < msh.nEl; e++) {
         if (dId > 0 &&  msh.eId.size() != 0) {
@@ -548,7 +580,9 @@ double integ(const ComMod& com_mod, const CmMod& cm_mod, int dId, const Array<do
         int ibl = 0;
         for (int a = 0; a < eNoN; a++) { 
           int Ac = msh.IEN(a,e);
-          xl.set_col(a, com_mod.x.col(Ac));
+          for (int i = 0; i < nsd; i++) {
+            xl(i,a) = com_mod.x(i,Ac);
+          }
 
           if (com_mod.mvMsh) {
             for (int i = 0; i < nsd; i++) { 
@@ -572,14 +606,16 @@ double integ(const ComMod& com_mod, const CmMod& cm_mod, int dId, const Array<do
         double Jac = 0.0;
 
         for (int g = 0; g < fs.nG; g++) {
-          Nxi = fs.Nx.slice(g);
-
           if (g == 0 || !fs.lShpF) {
-            if (msh.lShl) {
+            if (fills_space) {
+              Jac = volume_element_jacobian(nsd, eNoN, fs.Nx, g, xl);
+            } else if (msh.lShl) {
+              Nxi = fs.Nx.slice(g);
               Vector<double> nV(nsd);
               nn::gnns(nsd, eNoN, Nxi, xl, nV, tmps, tmps);
               Jac  = utils::norm(nV);
             } else { 
+              Nxi = fs.Nx.slice(g);
               nn::gnn(eNoN, nsd, insd, Nxi, xl, Nx, Jac, tmp);
             }
           }
@@ -590,7 +626,6 @@ double integ(const ComMod& com_mod, const CmMod& cm_mod, int dId, const Array<do
           double sHat = 0.0;
 
           for (int a = 0; a < eNoN; a++) {
-            int Ac = msh.IEN(a,e);
             sHat = sHat + sl(a)*fs.N(a,g);
           }
           result += fs.w(g) * Jac * sHat;
@@ -664,21 +699,35 @@ double integ(const ComMod& com_mod, const CmMod& cm_mod, int dId, const Array<do
   return result;
 }
 
-double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
-             const Vector<double> &s, const SolutionStates &solutions,
-             bool pFlag, MechanicalConfigurationType cfg,
-             const unsigned int displacement_index) {
-  using namespace consts;
-  #define n_debug_integ_s
-  #ifdef debug_integ_s
-  DebugMsg dmsg(__func__, com_mod.cm.idcm());
-  dmsg.banner();
-  dmsg << "IntegS " << " ";
-  dmsg << "lFa.iM: " << lFa.iM+1;
-  dmsg << "lFa.name: " << lFa.name;
-  dmsg << "lFa.eType: " << lFa.eType;
-  #endif 
+namespace {
 
+/// @brief True if the normal of an element of the face is the same at all of
+/// its Gauss points.
+///
+/// @param linear_shape_functions if the shape functions used on the face are
+///   linear, i.e. have constant derivatives.
+//
+bool has_constant_normal(const ComMod &com_mod, const faceType &lFa,
+                         const bool linear_shape_functions) {
+  return linear_shape_functions && !com_mod.msh[lFa.iM].lShl &&
+         lFa.eType != consts::ElementType::NRB;
+}
+
+/// @brief Integrate a scalar over a boundary face, see integ() for the
+/// parameters.
+///
+/// @param nNo Number of nodes the scalar is defined on.
+/// @param value Function that returns the scalar at a node. It is only called
+///   for the nodes of the face, so the caller does not have to copy a component
+///   of the solution for all nodes.
+//
+template <typename NodalScalar>
+double integrate_scalar_on_face(const ComMod &com_mod, const CmMod &cm_mod,
+                                const faceType &lFa, const int nNo,
+                                const NodalScalar &value,
+                                const SolutionStates &solutions, bool pFlag,
+                                MechanicalConfigurationType cfg,
+                                const unsigned int displacement_index) {
   bool flag = pFlag; 
   int nsd = com_mod.nsd;
   int insd = nsd - 1;
@@ -689,29 +738,6 @@ double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
 
   if (com_mod.msh[lFa.iM].lFib) {
     insd = 0;
-  }
-
-  int nNo = s.size(); // Total number of nodes on a processor
-  #ifdef debug_integ_s
-  dmsg << "nNo: " << nNo;
-  dmsg << "insd: " << insd;
-  dmsg << "flag: " << flag;
-  #endif
-
-  if (nNo != com_mod.tnNo) {
-    if (com_mod.ibFlag) {
-      if (nNo != com_mod.ib.tnNo) {
-        std::string msg = "Incompatible vector size in integS on face: ";
-        msg += lFa.name;
-        msg +=  "\nNumber of nodes in s must be equal to total number of nodes (immersed boundary).\n";
-        throw std::runtime_error(msg);
-      }
-    } else {
-      std::string msg = "Incompatible vector size in integS on face: ";
-      msg += lFa.name;
-      msg +=  "\nNumber of nodes in s must be equal to total number of nodes.\n";
-      throw std::runtime_error(msg);
-    }
   }
 
   bool isIB = false;
@@ -771,6 +797,10 @@ double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
   // Initialize integral to 0
   double result = 0.0;
 
+  // The normal is the same at all Gauss points of a linear face element.
+  const bool constant_normal = has_constant_normal(com_mod, lFa, fs.lShpF);
+  Vector<double> n(nsd);
+
   // Loop over elements on face
   for (int e = 0; e < lFa.nEl; e++) {
     // [TODO:DaveP] not implemented.
@@ -787,8 +817,7 @@ double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
 
     // Loop over the Gauss points
     for (int g = 0; g < fs.nG; g++) {
-      Vector<double> n(nsd);
-      if (!isIB) {
+      if (!isIB && (g == 0 || !constant_normal)) {
         // Get normal vector in cfg configuration
         auto Nx = fs.Nx.slice(g);
         n = nn::gnnb(com_mod, lFa, e, g, Nx, solutions, cfg, displacement_index);
@@ -801,7 +830,7 @@ double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
       double sHat = 0.0;
       for (int a = 0; a < fs.eNoN; a++) {
         int Ac = lFa.IEN(a,e);
-        sHat = sHat + s(Ac)*fs.N(a,g);
+        sHat = sHat + value(Ac)*fs.N(a,g);
       }
 
       // Now integrating
@@ -818,6 +847,50 @@ double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
   return result;
 }
 
+} // namespace
+
+double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
+             const Vector<double> &s, const SolutionStates &solutions,
+             bool pFlag, MechanicalConfigurationType cfg,
+             const unsigned int displacement_index) {
+  using namespace consts;
+  #define n_debug_integ_s
+  #ifdef debug_integ_s
+  DebugMsg dmsg(__func__, com_mod.cm.idcm());
+  dmsg.banner();
+  dmsg << "IntegS " << " ";
+  dmsg << "lFa.iM: " << lFa.iM+1;
+  dmsg << "lFa.name: " << lFa.name;
+  dmsg << "lFa.eType: " << lFa.eType;
+  #endif 
+
+  int nNo = s.size(); // Total number of nodes on a processor
+  #ifdef debug_integ_s
+  dmsg << "nNo: " << nNo;
+  dmsg << "flag: " << pFlag;
+  #endif
+
+  if (nNo != com_mod.tnNo) {
+    if (com_mod.ibFlag) {
+      if (nNo != com_mod.ib.tnNo) {
+        std::string msg = "Incompatible vector size in integS on face: ";
+        msg += lFa.name;
+        msg +=  "\nNumber of nodes in s must be equal to total number of nodes (immersed boundary).\n";
+        throw std::runtime_error(msg);
+      }
+    } else {
+      std::string msg = "Incompatible vector size in integS on face: ";
+      msg += lFa.name;
+      msg +=  "\nNumber of nodes in s must be equal to total number of nodes.\n";
+      throw std::runtime_error(msg);
+    }
+  }
+
+  return integrate_scalar_on_face(
+      com_mod, cm_mod, lFa, nNo, [&s](const int Ac) { return s(Ac); },
+      solutions, pFlag, cfg, displacement_index);
+}
+
 double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
              const Vector<double> &s, const SolutionStates &solutions,
              bool pFlag) {
@@ -827,6 +900,96 @@ double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
                consts::MechanicalConfigurationType::reference,
                unused_displacement_index);
 }
+
+namespace {
+
+/// @brief Integrate the flux of a vector field over a boundary face, see
+/// integ() for the parameters.
+///
+/// @param nNo Number of nodes the vector field is defined on.
+/// @param value Function that returns component 'i' of the vector at a node. It
+///   is only called for the nodes of the face, so the caller does not have to
+///   copy the components of the solution for all nodes.
+//
+template <typename NodalVector>
+double integrate_flux_on_face(const ComMod &com_mod, const CmMod &cm_mod,
+                              const faceType &lFa, const int nNo,
+                              const NodalVector &value,
+                              const SolutionStates &solutions,
+                              MechanicalConfigurationType cfg,
+                              const unsigned int displacement_index) {
+  auto& cm = com_mod.cm;
+  int nsd = com_mod.nsd;
+
+  // If using Immersed Boundary Method
+  bool isIB = false;
+  if (com_mod.ibFlag) {
+    if (nNo ==  com_mod.ib.tnNo) {
+      isIB = true;
+    }
+  }
+
+  // Initialize integral to 0
+  double result =  0.0;
+
+  // The normal is the same at all Gauss points of a linear face element.
+  const bool constant_normal =
+      has_constant_normal(com_mod, lFa, !lFa.fs.empty() && lFa.fs[0].lShpF);
+  Vector<double> n(nsd);
+
+  // Loop over elements on face
+  for (int e = 0; e < lFa.nEl; e++) {
+    //dmsg << "----- e " << e+1 << " -----";
+    //  Updating the shape functions, if this is a NURB
+    if (lFa.eType == ElementType::NRB) {
+      if (!isIB) {
+         //CALL NRBNNXB(msh(lFa.iM), lFa, e)
+      } else {
+         //CALL NRBNNXB(ib.msh(lFa.iM), lFa, e)
+      }
+    }
+
+    // Loop over the Gauss points
+    for (int g = 0; g < lFa.nG; g++) {
+      //dmsg << ">>> g: " << g+1;
+      if (!isIB && (g == 0 || !constant_normal)) {
+        // Get normal vector in cfg configuration
+        auto Nx = lFa.Nx.slice(g);
+        n = nn::gnnb(com_mod, lFa, e, g, Nx, solutions, cfg, displacement_index);
+        //CALL GNNB(lFa, e, g, nsd-1, lFa.eNoN, lFa.Nx(:,:,g), n)
+      }
+      // [TODO:DaveP] not implemented for the immersed boundary method.
+      //CALL GNNIB(lFa, e, g, n)
+
+      //  Calculating the function value (s dot n)dA at this Gauss point
+      double sHat = 0.0;
+
+      for (int a = 0; a < lFa.eNoN; a++) {
+        int Ac = lFa.IEN(a,e);
+        // Compute s dot n
+        for (int i = 0; i < nsd; i++) {
+          sHat = sHat + lFa.N(a,g) * value(i,Ac) * n(i);
+        }
+      }
+
+      //  Now integrating
+      //dmsg << "sHat: " << sHat;
+      //dmsg << "lFa.w(g): " << lFa.w(g);
+      result = result + lFa.w(g) * sHat;
+    }
+  }
+
+  // If using multiple processors, add result from all processors
+  if (cm.seq() || isIB) {
+    return result; 
+  }
+
+  result = cm.reduce(cm_mod, result);
+
+  return result;
+}
+
+} // namespace
 
 double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
              const Array<double> &s, const SolutionStates &solutions,
@@ -842,9 +1005,7 @@ double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
   dmsg << "lFa.name: " << lFa.name;
   #endif
 
-  auto& cm = com_mod.cm;
   int nsd = com_mod.nsd;
-  int insd = nsd - 1;
   int tnNo = com_mod.tnNo;
 
   #ifdef debug_integ_V
@@ -881,69 +1042,10 @@ double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
     }
   }
 
-  // If using Immersed Boundary Method
-  bool isIB = false;
-  if (com_mod.ibFlag) {
-    if (nNo ==  com_mod.ib.tnNo) {
-      isIB = true;
-    }
-  }
-
-  // Initialize integral to 0
-  double result =  0.0;
-
-  // Loop over elements on face
-  for (int e = 0; e < lFa.nEl; e++) {
-    //dmsg << "----- e " << e+1 << " -----";
-    //  Updating the shape functions, if this is a NURB
-    if (lFa.eType == ElementType::NRB) {
-      if (!isIB) {
-         //CALL NRBNNXB(msh(lFa.iM), lFa, e)
-      } else {
-         //CALL NRBNNXB(ib.msh(lFa.iM), lFa, e)
-      }
-    }
-
-    // Loop over the Gauss points
-    for (int g = 0; g < lFa.nG; g++) {
-      //dmsg << ">>> g: " << g+1;
-      Vector<double> n(nsd);
-      if (!isIB) {
-        // Get normal vector in cfg configuration
-        auto Nx = lFa.Nx.slice(g);
-        n = nn::gnnb(com_mod, lFa, e, g, Nx, solutions, cfg, displacement_index);
-        //CALL GNNB(lFa, e, g, nsd-1, lFa.eNoN, lFa.Nx(:,:,g), n)
-      } else {
-        //CALL GNNIB(lFa, e, g, n)
-      }
-
-      //  Calculating the function value (s dot n)dA at this Gauss point
-      double sHat = 0.0;
-
-      for (int a = 0; a < lFa.eNoN; a++) {
-        int Ac = lFa.IEN(a,e);
-        // Compute s dot n
-        for (int i = 0; i < nsd; i++) {
-          sHat = sHat + lFa.N(a,g) * s(i,Ac) * n(i);
-          //dmsg << "s(i,Ac): " << s(i,Ac);
-        }
-      }
-
-      //  Now integrating
-      //dmsg << "sHat: " << sHat;
-      //dmsg << "lFa.w(g): " << lFa.w(g);
-      result = result + lFa.w(g) * sHat;
-    }
-  }
-
-  // If using multiple processors, add result from all processors
-  if (cm.seq() || isIB) {
-    return result; 
-  }
-
-  result = cm.reduce(cm_mod, result);
-
-  return result;
+  return integrate_flux_on_face(
+      com_mod, cm_mod, lFa, nNo,
+      [&s](const int i, const int Ac) { return s(i,Ac); }, solutions, cfg,
+      displacement_index);
 }
 
 double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
@@ -1008,22 +1110,16 @@ double integ(const ComMod &com_mod, const CmMod &cm_mod, const faceType &lFa,
   
   // If s vector, integrate as vector (dot with surface normal)
   if (u-l+1 == nsd) { 
-     Array<double> vec(nsd,nNo);
-     for (int a = 0; a < nNo; a++) {
-       for (int i = l, n = 0; i <= u; i++, n++) {
-         vec(n,a) = s(i,a);                 
-       }
-     }
-     result =
-         integ(com_mod, cm_mod, lFa, vec, solutions, cfg, displacement_index);
+     result = integrate_flux_on_face(
+         com_mod, cm_mod, lFa, nNo,
+         [&s, l](const int i, const int Ac) { return s(l+i,Ac); }, solutions,
+         cfg, displacement_index);
      // If s scalar, integrate as scalar
   } else if (l == u) {
-     Vector<double> sclr(nNo);
-     for (int a = 0; a < nNo; a++) {
-        sclr(a) = s(l,a);
-     }
-     result = integ(com_mod, cm_mod, lFa, sclr, solutions, flag, cfg,
-                    displacement_index);
+     result = integrate_scalar_on_face(
+         com_mod, cm_mod, lFa, nNo,
+         [&s, l](const int Ac) { return s(l,Ac); }, solutions, flag, cfg,
+         displacement_index);
   } else {
     throw std::runtime_error("Unexpected dof in integ");
   }
