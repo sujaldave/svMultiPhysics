@@ -81,6 +81,7 @@ Environment options (all optional):
 
 | Variable | Effect |
 |---|---|
+| `SV_TRILINOS_BOUNDARY_ASSEMBLY` | `auto` (default), `host` or `device`: where boundary elements are added after a Kokkos volume assembly. `auto` uses the device on a GPU, so that the matrix is not copied to the host and back |
 | `SV_TRILINOS_BIPN_STATS=1` | Print a `BIPN_STATS` line per solve (times, CG/GMRES iterations) |
 | `SV_TRILINOS_AMG_DETAILS=1` | Print MueLu setup details |
 | `SV_TRILINOS_AMG_REFRESH` | `jacobian` (default) or `step`: how often the AMG is refreshed |
@@ -333,7 +334,7 @@ where $v_i$ are boundary vectors (normal vectors scaled by resistance coefficien
 
 **Implementation:**
 - Vectors stored in `trilinos_->bdryVec_list` (one per coupled BC face).
-- Populated in `trilinos_bc_create_(...)` from user-provided BC data.
+- Populated in `trilinos_bc_create_(...)` from user-provided BC data. Only the rows of the face nodes are written, on the device.
 - Applied during matrix-vector multiply via `TrilinosMatVec::apply(...)`:
   - Compute dot product: $\alpha_i = v_i^T x$
   - Add contribution: $y \leftarrow y + \alpha_i v_i$

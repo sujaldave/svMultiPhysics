@@ -6,6 +6,7 @@
 #include "TrilinosAssembly.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -332,6 +333,30 @@ class NumericValueExport {
 //                      A s s e m b l e r                      //
 /////////////////////////////////////////////////////////////////
 
+namespace {
+
+/// Number of listed matrix values that are added at once (48 MB).
+constexpr std::size_t max_listed_values = std::size_t(1) << 22;
+
+/// Whether add_element() lists the elements that follow a device kernel (see
+/// SV_TRILINOS_BOUNDARY_ASSEMBLY in the class description).
+bool list_elements_after_kernel()
+{
+  static const bool list = [] {
+    const char* variable = std::getenv("SV_TRILINOS_BOUNDARY_ASSEMBLY");
+    const std::string mode = variable != nullptr ? variable : "auto";
+    if (mode == "device") return true;
+    if (mode == "host") return false;
+    if (mode != "auto") {
+      throw std::runtime_error("SV_TRILINOS_BOUNDARY_ASSEMBLY must be auto, host or device.");
+    }
+    return !Kokkos::SpaceAccessibility<Kokkos::HostSpace, typename Node::memory_space>::accessible;
+  }();
+  return list;
+}
+
+} // namespace
+
 Assembler::Assembler() = default;
 Assembler::~Assembler() = default;
 
@@ -355,6 +380,9 @@ void Assembler::begin(const Topology& topology, Tpetra_MultiVector& overlap_rhs)
   }
 
   release_host_views();
+  list_elements_ = false;
+  listed_values_.clear();
+  listed_rhs_.clear();
   Kokkos::deep_copy(overlap_matrix_->getLocalMatrixDevice().values, 0.0);
   overlap_rhs.putScalar(0.0);
   overlap_rhs_ = &overlap_rhs;
@@ -375,12 +403,27 @@ void Assembler::release_host_views()
   host_views_ = false;
 }
 
+void Assembler::add_listed_elements()
+{
+  if (listed_values_.size() == 0 && listed_rhs_.size() == 0) {
+    return;
+  }
+  DeviceAdditions(listed_values_).add_to("svmp_boundary_matrix",
+      overlap_matrix_->getLocalMatrixDevice().values, 0, listed_values_.size());
+  DeviceAdditions(listed_rhs_).add_to("svmp_boundary_rhs",
+      Kokkos::subview(overlap_rhs_->getLocalViewDevice(Tpetra::Access::ReadWrite), Kokkos::ALL(), 0), 0, listed_rhs_.size());
+  listed_values_.clear();
+  listed_rhs_.clear();
+}
+
 Assembler::DeviceTarget Assembler::device_target()
 {
   if (!active_) {
     throw std::runtime_error("[trilinos_assembly::Assembler] device_target() called outside begin()/finish().");
   }
   release_host_views();
+  add_listed_elements();
+  list_elements_ = list_elements_after_kernel();
   return {overlap_matrix_->getLocalMatrixDevice().values, overlap_rhs_->getLocalViewDevice(Tpetra::Access::ReadWrite)};
 }
 
@@ -389,7 +432,11 @@ void Assembler::add_element(int num_elem_nodes, const int* eqN, const double* lK
   if (!active_) {
     throw std::runtime_error("[trilinos_assembly::Assembler] add_element() called outside begin()/finish().");
   }
-  if (!host_views_) {
+  if (list_elements_) {
+    if (listed_values_.size() >= max_listed_values) {
+      add_listed_elements();
+    }
+  } else if (!host_views_) {
     acquire_host_views();
   }
   const Topology& topo = *topology_;
@@ -402,7 +449,11 @@ void Assembler::add_element(int num_elem_nodes, const int* eqN, const double* lK
       continue;
     }
     for (int i = 0; i < dof; ++i) {
-      rhs_(topo.rhs_lid(row_node, i), 0) += lR[a * dof + i];
+      if (list_elements_) {
+        listed_rhs_.add(topo.rhs_lid(row_node, i), lR[a * dof + i]);
+      } else {
+        rhs_(topo.rhs_lid(row_node, i), 0) += lR[a * dof + i];
+      }
     }
     for (int b = 0; b < num_elem_nodes; ++b) {
       const int col_node = eqN[b];
@@ -417,7 +468,11 @@ void Assembler::add_element(int num_elem_nodes, const int* eqN, const double* lK
       // lK(c, a, b), column-major, with c = i*dof + j (row component i, column component j).
       const double* block = lK + static_cast<std::size_t>(dd) * (a + num_elem_nodes * b);
       for (int c = 0; c < dd; ++c) {
-        values_(offsets[c]) += block[c];
+        if (list_elements_) {
+          listed_values_.add(offsets[c], block[c]);
+        } else {
+          values_(offsets[c]) += block[c];
+        }
       }
     }
   }
@@ -428,6 +483,7 @@ void Assembler::add_nodal_csr(const double* Val, const double* R)
   if (!active_) {
     throw std::runtime_error("[trilinos_assembly::Assembler] add_nodal_csr() called outside begin()/finish().");
   }
+  add_listed_elements();
   if (!host_views_) {
     acquire_host_views();
   }
@@ -456,6 +512,7 @@ Teuchos::RCP<Tpetra_CrsMatrix> Assembler::finish()
     throw std::runtime_error("[trilinos_assembly::Assembler] finish() called without begin().");
   }
   release_host_views();
+  add_listed_elements();
   overlap_rhs_ = nullptr;
   active_ = false;
 
@@ -479,6 +536,8 @@ Teuchos::RCP<Tpetra_CrsMatrix> Assembler::finish()
 void Assembler::clear()
 {
   release_host_views();
+  listed_values_.clear();
+  listed_rhs_.clear();
   overlap_rhs_ = nullptr;
   active_ = false;
   numeric_export_.reset();

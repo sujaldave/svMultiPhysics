@@ -234,28 +234,6 @@ public:
           const Vector<int>& ltgUnsorted, const Vector<int>& rowPtr, const Vector<int>& colInd,
           const int dof, const int cpp_index, const int proc_id, const int numCoupledNeumannBC);
 
-  /**
-   * \brief Store the two vectors of each coupled Neumann boundary condition.
-   *
-   * Both lists hold one array per linear solver face, of size dof x number of
-   * nodes on this process, with nodes in linear solver order. Only the values
-   * at the nodes that this process owns are stored.
-   *
-   * \param[in,out] trilinos_ The Trilinos data, whose bdryPressureLoadVec_list
-   *   and bdryFlowrateDerivativeVec_list are filled.
-   * \param[in] pressure_load_list For each face, sqrt(|res|) times its unit
-   *   pressure load.
-   * \param[in] flowrate_derivative_list For each face, sqrt(|res|) times its
-   *   flow rate derivative.
-   * \param[in] isCoupledBC Whether there is a coupled Neumann boundary
-   *   condition.
-   */
-  void trilinos_bc_create_(
-      const Teuchos::RCP<Trilinos> &trilinos_,
-      const std::vector<Array<double>> &pressure_load_list,
-      const std::vector<Array<double>> &flowrate_derivative_list,
-      bool isCoupledBC);
-
   void trilinos_doassem_(const Teuchos::RCP<Trilinos> &trilinos_, int &numNodesPerElement, const int *eqN,
           const double *lK, double *lR);
 
@@ -275,6 +253,28 @@ public:
 #endif
 
 // --- Define functions to only be called in C++ ------------------------------
+struct HostAdditions;
+
+/**
+ * \brief Store the two vectors of each coupled Neumann boundary condition.
+ *
+ * The entries of all faces are in one list, so that they are copied to the
+ * device once. Face k has two ranges in it: entries offsets[2k] to
+ * offsets[2k+1]-1 are sqrt(|res|) times its unit pressure load, and entries
+ * offsets[2k+1] to offsets[2k+2]-1 are sqrt(|res|) times its flow rate
+ * derivative. Rows that are not in the list stay 0.
+ *
+ * \param[in,out] trilinos_ The Trilinos data, whose bdryPressureLoadVec_list
+ *   and bdryFlowrateDerivativeVec_list are filled. They must be 0 on entry
+ *   (see trilinos_lhs_create).
+ * \param[in] entries Local rows of the owned map and values to add there.
+ * \param[in] offsets Start of each range, of size 2 x number of faces + 1.
+ * \param[in] isCoupledBC Whether there is a coupled Neumann boundary
+ *   condition.
+ */
+void trilinos_bc_create_(const Teuchos::RCP<Trilinos> &trilinos_, const HostAdditions &entries,
+    const std::vector<std::size_t> &offsets, bool isCoupledBC);
+
 void setPreconditioner(const Teuchos::RCP<Trilinos> &trilinos_, int precondType, 
   Teuchos::RCP<Belos_LinearProblem>& BelosProblem);
 

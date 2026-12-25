@@ -225,7 +225,7 @@ set(CSRCS
   FsilsLinearAlgebra.h FsilsLinearAlgebra.cpp
   PetscLinearAlgebra.h PetscLinearAlgebra.cpp
   TrilinosLinearAlgebra.h TrilinosLinearAlgebra.cpp
-  TrilinosAssembly.h TrilinosAssembly.cpp
+  TrilinosAssembly.h TrilinosAssembly.cpp TrilinosDeviceAdditions.h
   TrilinosKokkosAssembly.h TrilinosKokkosAssembly.cpp TrilinosKokkosDriver.hpp
   TrilinosKokkosPhysics.h TrilinosKokkosHeatF.cpp kernels/HeatFElementKernel.h
   TrilinosKokkosFluid.cpp kernels/FluidElementKernel.h

@@ -17,6 +17,7 @@
 
 #include "Array.h"
 #include "Vector.h"
+#include "TrilinosDeviceAdditions.h"
 #include "trilinos_impl.h"
 
 #include <memory>
@@ -135,6 +136,15 @@ class Topology {
 /// One assembly is begin(), any number of add_element() calls, then finish().
 /// begin() zeroes the values. The host views are fetched once, on the first
 /// add_element(), so add_element() does no allocation, hashing or Tpetra call.
+///
+/// On a GPU, fetching the host views copies the whole matrix from the device,
+/// and the next kernel copies it back. After a device kernel has assembled the
+/// volume (device_target()), the elements given to add_element() are only the
+/// few boundary ones, so their values are listed and added on the device.
+/// The environment variable SV_TRILINOS_BOUNDARY_ASSEMBLY selects the path:
+///   auto   (default) on the device if the host cannot access its memory
+///   host   always through the host views
+///   device always on the device
 class Assembler {
   public:
     Assembler();
@@ -151,10 +161,11 @@ class Assembler {
     void add_nodal_csr(const double* Val, const double* R);
 
     /// @brief Device views of the overlap matrix values and right-hand side,
-    /// for element kernels. The host views used by add_element() are released
-    /// first and fetched again by the next add_element() call, so host and
-    /// device contributions can be mixed in any order. The caller must drop
-    /// the returned views before the next host call.
+    /// for element kernels. Host and device contributions can be mixed in any
+    /// order: the host views used by add_element() are released first, and the
+    /// following add_element() calls add on the device or fetch the views
+    /// again. The caller must drop the returned views before the next host
+    /// call.
     struct DeviceTarget {
       Tpetra_CrsMatrix::local_matrix_device_type::values_type values;
       Tpetra_MultiVector::dual_view_type::t_dev rhs;
@@ -183,6 +194,13 @@ class Assembler {
 
     void acquire_host_views();
     void release_host_views();
+
+    /// @brief Add the listed element values on the device, and empty the lists.
+    void add_listed_elements();
+    bool list_elements_ = false;
+    HostAdditions listed_values_;
+    HostAdditions listed_rhs_;
+
     bool host_views_ = false;
     Tpetra_CrsMatrix::local_matrix_host_type::values_type values_;
     Tpetra_MultiVector::host_view_type rhs_;

@@ -14,6 +14,7 @@
 
 #include "trilinos_impl.h"
 #include "TrilinosAssembly.h"
+#include "TrilinosDeviceAdditions.h"
 #include "TrilinosKokkosAssembly.h"
 #include "TrilinosBipartitionNS.h"
 #include "TrilinosPreconditionerFactory.h"
@@ -39,8 +40,6 @@ int localNodes;
 
 /// Converts local indices to global indices in unsorted ghost node order
 std::vector<int> localToGlobalUnsorted;
-
-std::vector<int> localToGlobalSorted;
 
 int timecount = 0;
 
@@ -126,7 +125,6 @@ void trilinos_lhs_create(const Teuchos::RCP<Trilinos> &trilinos_, const int numG
   dof = Dof; //constant size dof blocks
   ghostAndLocalNodes = numGhostAndLocalNodes;
   localNodes = numLocalNodes;
-  localToGlobalSorted.assign(ltgSorted.data(), ltgSorted.data() + numGhostAndLocalNodes);
   localToGlobalUnsorted.assign(ltgUnsorted.data(), ltgUnsorted.data() + numGhostAndLocalNodes);
 
   if (trilinos_->comm == Teuchos::null) {
@@ -696,37 +694,55 @@ void checkDiagonalIsZero(const Teuchos::RCP<Trilinos> &trilinos_)
  * diagonal. Their right-hand side is 0, and so is their solution. A zero
  * diagonal in a row with other entries (Taylor-Hood elements) is not changed.
  *
+ * This runs on the device. Reading the matrix on the host would copy all of
+ * it from the device and back.
+ *
  * \param K        matrix with its shared rows already summed
- * \param diagonal host view of the diagonal of K; set to 1 on the same rows
+ * \param diagonal diagonal of K; set to 1 on the same rows
  */
-template <class DiagonalView>
-void set_unit_diagonal_on_empty_pressure_rows(Tpetra_CrsMatrix& K, const DiagonalView& diagonal)
+void set_unit_diagonal_on_empty_pressure_rows(Tpetra_CrsMatrix& K, Tpetra_Vector& diagonal)
 {
   if (dof < 2) return;
 
-  // The matrix is read on the host only if a pressure diagonal is zero.
-  std::vector<size_t> rows;
-  for (size_t lid = dof - 1; lid < diagonal.extent(0); lid += dof) {
-    if (diagonal(lid, 0) == 0.0) rows.push_back(lid);
-  }
-  if (rows.empty()) return;
+  using execution_space = typename Node::execution_space;
+  const auto matrix = K.getLocalMatrixDevice();
+  const auto row_map = K.getRowMap()->getLocalMap();
+  const auto column_map = K.getColMap()->getLocalMap();
+  const auto values = diagonal.getLocalViewDevice(Tpetra::Access::ReadWrite);
+  const int num_dof = dof;
 
-  auto matrix = K.getLocalMatrixHost();
-  for (const auto lid : rows) {
-    const auto global_row = K.getRowMap()->getGlobalElement(lid);
-    const auto diagonal_column = K.getColMap()->getLocalElement(global_row);
-    auto row = matrix.row(lid);
-    double* diagonal_entry = nullptr;
-    bool empty = true;
-    for (int k = 0; k < row.length; ++k) {
-      if (row.value(k) != 0.0) { empty = false; break; }
-      if (row.colidx(k) == diagonal_column) diagonal_entry = &row.value(k);
-    }
-    if (empty && diagonal_entry != nullptr) {
-      *diagonal_entry = 1.0;
-      diagonal(lid, 0) = 1.0;
-    }
-  }
+  Kokkos::parallel_for("svmp_empty_pressure_rows",
+      Kokkos::RangePolicy<execution_space>(0, values.extent(0) / num_dof),
+      KOKKOS_LAMBDA(const int node) {
+        const LO lid = node * num_dof + num_dof - 1;
+        if (values(lid, 0) != 0.0) return;
+        const LO diagonal_column = column_map.getLocalElement(row_map.getGlobalElement(lid));
+        const auto row = matrix.row(lid);
+        int diagonal_entry = -1;
+        for (int k = 0; k < row.length; ++k) {
+          if (row.value(k) != 0.0) return;
+          if (row.colidx(k) == diagonal_column) diagonal_entry = k;
+        }
+        if (diagonal_entry >= 0) {
+          row.value(diagonal_entry) = 1.0;
+          values(lid, 0) = 1.0;
+        }
+      });
+}
+
+// ----------------------------------------------------------------------------
+/**
+ * Replace each diagonal entry d of K by 1/sqrt(|d|), and a zero entry by 1.
+ */
+void invert_square_root_of_diagonal(Tpetra_Vector& diagonal)
+{
+  using execution_space = typename Node::execution_space;
+  const auto values = diagonal.getLocalViewDevice(Tpetra::Access::ReadWrite);
+  Kokkos::parallel_for("svmp_jacobi_scaling", Kokkos::RangePolicy<execution_space>(0, values.extent(0)),
+      KOKKOS_LAMBDA(const int lid) {
+        const double d = values(lid, 0);
+        values(lid, 0) = d == 0.0 ? 1.0 : 1.0 / Kokkos::sqrt(Kokkos::fabs(d));
+      });
 }
 
 // ----------------------------------------------------------------------------
@@ -741,30 +757,19 @@ void constructJacobiScaling(const Teuchos::RCP<Trilinos> &trilinos_, const doubl
   // Set Dirichlet weights. The owned map lists the owned nodes in linear
   // solver order with dof rows each, so the local row of (i, j) is i*dof + j.
   {
-    auto weights = diagonal.getLocalViewHost(Tpetra::Access::OverwriteAll);
+    using HostWeights = Kokkos::View<const double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+    const auto weights = diagonal.getLocalViewDevice(Tpetra::Access::OverwriteAll);
     if (weights.extent(0) != static_cast<size_t>(localNodes) * dof) {
       throw std::runtime_error("[constructJacobiScaling] Unexpected size of the owned map.");
     }
-    for (size_t lid = 0; lid < weights.extent(0); ++lid) {
-      weights(lid, 0) = dirW[lid];
-    }
+    Kokkos::deep_copy(Kokkos::subview(weights, Kokkos::ALL(), 0), HostWeights(dirW, weights.extent(0)));
   }
 
   // Extract and modify diagonal of K
   Tpetra_Vector Kdiag(trilinos_->K->getRowMap());
   trilinos_->K->getLocalDiagCopy(Kdiag);
-
-  // Release the host view before the element-wise product below uses Kdiag
-  // on the device (a CUDA build refuses to use both at once).
-  {
-    auto KdiagView = Kdiag.getLocalViewHost(Tpetra::Access::ReadWrite);
-    set_unit_diagonal_on_empty_pressure_rows(*trilinos_->K, KdiagView);
-    for (size_t i = 0; i < KdiagView.extent(0); ++i) {
-      if (KdiagView(i, 0) == 0.0)
-        KdiagView(i, 0) = 1.0;
-      KdiagView(i, 0) = 1.0 / std::sqrt(std::abs(KdiagView(i, 0)));
-    }
-  }
+  set_unit_diagonal_on_empty_pressure_rows(*trilinos_->K, Kdiag);
+  invert_square_root_of_diagonal(Kdiag);
 
   // diagonal = diagonal * Kdiag (element-wise)
   diagonal.elementWiseMultiply(1.0, diagonal, Kdiag, 0.0);
@@ -774,45 +779,44 @@ void constructJacobiScaling(const Teuchos::RCP<Trilinos> &trilinos_, const doubl
   trilinos_->F->elementWiseMultiply(1.0, diagonal, *trilinos_->F, 0.0);
   trilinos_->K->rightScale(diagonal);
 
-  // Scale boundary vectors if coupledBC is set
+  // Scale boundary vectors if coupledBC is set. The vectors of the faces that
+  // are not coupled are 0.
   if (coupledBC) {
-    for (auto bdryPressureLoadVec : trilinos_->bdryPressureLoadVec_list) {
-      bdryPressureLoadVec->elementWiseMultiply(1.0, diagonal, *bdryPressureLoadVec, 0.0);
-    }
-    for (auto bdryFlowrateDerivativeVec : trilinos_->bdryFlowrateDerivativeVec_list) {
-      bdryFlowrateDerivativeVec->elementWiseMultiply(1.0, diagonal, *bdryFlowrateDerivativeVec, 0.0);
+    const auto& faces = trilinos_->resistanceFaces;
+    for (std::size_t k = 0; k < trilinos_->bdryPressureLoadVec_list.size(); ++k) {
+      if (k < faces.size() && faces[k].resistance == 0.0) {
+        continue;
+      }
+      auto& pressure_load = *trilinos_->bdryPressureLoadVec_list[k];
+      auto& flowrate_derivative = *trilinos_->bdryFlowrateDerivativeVec_list[k];
+      pressure_load.elementWiseMultiply(1.0, diagonal, pressure_load, 0.0);
+      flowrate_derivative.elementWiseMultiply(1.0, diagonal, flowrate_derivative, 0.0);
     }
   }
 } // void constructJacobiScaling()
 
 // ----------------------------------------------------------------------------
-void trilinos_bc_create_(
-    const Teuchos::RCP<Trilinos> &trilinos_,
-    const std::vector<Array<double>> &pressure_load_list,
-    const std::vector<Array<double>> &flowrate_derivative_list,
-    bool isCoupledBC) {
+void trilinos_bc_create_(const Teuchos::RCP<Trilinos> &trilinos_, const HostAdditions &entries,
+    const std::vector<std::size_t> &offsets, bool isCoupledBC)
+{
   // store as global to determine which matvec multiply to use in solver
   coupledBC = isCoupledBC;
 
-  if (isCoupledBC)
-  {
-    for (int i = 0; i < ghostAndLocalNodes; ++i)
-    {
-      auto globalRow = static_cast<GO>(localToGlobalSorted[i]);
+  if (!isCoupledBC) {
+    return;
+  }
 
-      for (int k = 0; k < pressure_load_list.size(); ++k)
-      {
-        const double* pressure_load = pressure_load_list[k].data();
-        auto bdryPressureLoadVec = trilinos_->bdryPressureLoadVec_list[k];
-        const double* flowrate_derivative = flowrate_derivative_list[k].data();
-        auto bdryFlowrateDerivativeVec = trilinos_->bdryFlowrateDerivativeVec_list[k];
-        for (int j = 0; j < dof; ++j)
-        {
-          bdryPressureLoadVec->replaceGlobalValue(globalRow * dof + j, 0, pressure_load[i * dof + j]);
-          bdryFlowrateDerivativeVec->replaceGlobalValue(globalRow * dof + j, 0, flowrate_derivative[i * dof + j]);
-        }
-      }
+  const DeviceAdditions device_entries(entries);
+  auto add_entries = [&](Tpetra_MultiVector& vector, std::size_t begin, std::size_t end) {
+    if (begin != end) {
+      const auto values = vector.getLocalViewDevice(Tpetra::Access::ReadWrite);
+      device_entries.add_to("svmp_outlet_vector", Kokkos::subview(values, Kokkos::ALL(), 0), begin, end);
     }
+  };
+
+  for (std::size_t k = 0; 2 * k + 2 < offsets.size(); ++k) {
+    add_entries(*trilinos_->bdryPressureLoadVec_list[k], offsets[2 * k], offsets[2 * k + 1]);
+    add_entries(*trilinos_->bdryFlowrateDerivativeVec_list[k], offsets[2 * k + 1], offsets[2 * k + 2]);
   }
 }
 
@@ -1057,53 +1061,54 @@ void TrilinosLinearAlgebra::TrilinosImpl::init_dir_and_coup_neu(ComMod& com_mod,
     }
   }
 
-  // The two vectors of each coupled Neumann face, scaled by sqrt(|res|) and
-  // stored by linear solver node index (dof x tnNo).
-  std::vector<Array<double>> pressure_load_list;
-  std::vector<Array<double>> flowrate_derivative_list;
+  // The two vectors of each coupled Neumann face, scaled by sqrt(|res|). Only
+  // the rows of the face nodes that this process owns are listed: they come
+  // first in linear solver order, so node Ac has the local rows Ac*dof + i.
+  HostAdditions entries;
+  std::vector<std::size_t> offsets(1, 0);
   bool isCoupledBC = false;
   trilinos_->resistanceFaces.clear();
 
-  for (int faIn = 0; faIn < lhs.nFaces; faIn++) {
-    // Extract face
-    auto& face = lhs.face[faIn]; 
+  auto add_node_values = [&](int Ac, const Array<double>& values, int column, int num_components, double scale) {
+    if (Ac >= lhs.mynNo) {
+      return;
+    }
+    for (int i = 0; i < num_components; i++) {
+      entries.add(Ac*dof + i, scale * values(i,column));
+    }
+  };
 
-    // Create a new array for each face and add it to the list
-    pressure_load_list.push_back(Array<double>(dof,tnNo));
-    auto& pressure_load = pressure_load_list.back();
-    flowrate_derivative_list.push_back(Array<double>(dof,tnNo));
-    auto& flowrate_derivative = flowrate_derivative_list.back();
+  for (int faIn = 0; faIn < lhs.nFaces; faIn++) {
+    const auto& face = lhs.face[faIn];
 
     Trilinos::ResistanceFaceData face_data;
     face_data.face_id = faIn;
     face_data.resistance = face.coupledFlag ? res(faIn) : 0.0;
     trilinos_->resistanceFaces.push_back(face_data);
 
+    const int faDof = std::min(face.dof,dof);
+    const double scale = face.coupledFlag ? sqrt(fabs(res(faIn))) : 0.0;
+
     if (face.coupledFlag) {
       isCoupledBC = true;
-      int faDof = std::min(face.dof,dof);
-
       for (int a = 0; a < face.nNo; a++) {
-        int Ac = face.glob(a);
-        for (int i = 0; i < faDof; i++) {
-          pressure_load(i,Ac) = pressure_load(i,Ac) + sqrt(fabs(res(faIn))) * face.unit_pressure_load(i,a);
-        }
-      }
-
-      // A node index may repeat in flowrate_derivative_node_indices: its
-      // values add up.
-      for (int a = 0; a < face.flowrate_derivative.ncols(); a++) {
-        int Ac = face.flowrate_derivative_node_indices(a);
-        for (int i = 0; i < faDof; i++) {
-          flowrate_derivative(i,Ac) = flowrate_derivative(i,Ac) + sqrt(fabs(res(faIn))) * face.flowrate_derivative(i,a);
-        }
+        add_node_values(face.glob(a), face.unit_pressure_load, a, faDof, scale);
       }
     }
+    offsets.push_back(entries.size());
+
+    // A node index may repeat in flowrate_derivative_node_indices: its
+    // values add up.
+    if (face.coupledFlag) {
+      for (int a = 0; a < face.flowrate_derivative.ncols(); a++) {
+        add_node_values(face.flowrate_derivative_node_indices(a), face.flowrate_derivative, a, faDof, scale);
+      }
+    }
+    offsets.push_back(entries.size());
   }
 
-  // Copy the vectors to bdryPressureLoadVec_list and bdryFlowrateDerivativeVec_list
-  trilinos_bc_create_(trilinos_, pressure_load_list, flowrate_derivative_list, isCoupledBC);
-
+  // Store them in bdryPressureLoadVec_list and bdryFlowrateDerivativeVec_list
+  trilinos_bc_create_(trilinos_, entries, offsets, isCoupledBC);
 }
 
 /// @brief Initialze an array used for something.
