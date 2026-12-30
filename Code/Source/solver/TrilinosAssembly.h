@@ -197,11 +197,11 @@ class Assembler {
 
     /// @brief Add the listed element values on the device, and empty the lists.
     void add_listed_elements();
-    bool list_elements_ = false;
+    bool list_elements_ = false;  // add_element() lists its values instead of using host views
     HostAdditions listed_values_;
     HostAdditions listed_rhs_;
 
-    bool host_views_ = false;
+    bool host_views_ = false;     // values_ and rhs_ are valid
     Tpetra_CrsMatrix::local_matrix_host_type::values_type values_;
     Tpetra_MultiVector::host_view_type rhs_;
 };

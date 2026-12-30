@@ -6,20 +6,21 @@
 
 /**
  * @file TrilinosSolverOptions.h
- * @brief Environment-selected Krylov and AMG options shared by every physics.
+ * @brief Reads options from the environment, and sets the CG and AMG parameters of the
+ *        Navier-Stokes bi-partition solver.
  *
- * The same choices apply to the NS bipartition solver (Schur AMG, pressure CG)
- * and to the generic Trilinos solve used by FSI, solid, scalar, and mesh
- * equations. Defaults reproduce the original behavior unless noted.
+ * Only the bi-partition solver uses these functions (pressure CG and
+ * trilinos-schur-amg). The Trilinos solve of all other equations, in
+ * trilinos_impl.cpp, does not.
  *
- * | Variable                  | Values                                        | Default    |
- * |---------------------------|-----------------------------------------------|------------|
- * | SV_TRILINOS_CG_FOLD       | 1, 0: fold the CG residual norm into <r,z>    | 1          |
- * | SV_TRILINOS_AMG_REFRESH   | jacobian, step: numeric AMG refresh frequency  | jacobian   |
- * | SV_TRILINOS_MUELU_REUSE   | none, tP, RP: generic MueLu hierarchy reuse    | none       |
- * | SV_TRILINOS_MUELU_SMOOTHER| see set_smoother()                             | gauss-seidel |
- * | SV_TRILINOS_MUELU_SWEEPS  | sweeps, or Chebyshev degree                    | 2          |
- * | SV_TRILINOS_MUELU_COARSE  | klu, tacho, cusolver                           | klu        |
+ * | Variable                | Values         | Default  | Effect                                   |
+ * |-------------------------|----------------|----------|------------------------------------------|
+ * | SV_TRILINOS_CG_FOLD     | 1, 0           | 1        | see configure_cg()                       |
+ * | SV_TRILINOS_AMG_REFRESH | jacobian, step | jacobian | new AMG values for each Newton iteration |
+ * |                         |                |          | or only once in each time step           |
+ *
+ * TrilinosPreconditionerFactory.cpp reads the SV_TRILINOS_SCHUR_* options with choice() and
+ * positive_integer(). README-trilinos.md lists all options of the Trilinos code.
  */
 
 #ifdef WITH_TRILINOS

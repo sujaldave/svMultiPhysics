@@ -45,6 +45,9 @@ void b_heatf(ComMod& com_mod, const int eNoN, const double w, const Vector<doubl
 
 void construct_heatf(ComMod& com_mod, const mshType& lM, const SolutionStates& solutions)
 {
+  // Trilinos assembly can compute the volume terms of the whole mesh with a Kokkos
+  // element kernel. assemble_volume() then returns true and the loop below is not
+  // used (see TrilinosKokkosHeatF.cpp for the cases that the kernel supports).
   if (com_mod.eq[com_mod.cEq].linear_algebra->assemble_volume(com_mod, lM, solutions, consts::EquationType::phys_heatF)) {
     return;
   }
@@ -224,6 +227,11 @@ void heatf_2d(ComMod& com_mod, const int eNoN, const double w, const Vector<doub
 }
 
 
+/// @brief Residual and tangent matrix of the 3D element at one Gauss point.
+///
+/// The Kokkos kernel has a copy of this function: HeatFKernel::gauss() in
+/// kernels/HeatFElementKernel.h. Always change both.
+//
 void heatf_3d(ComMod& com_mod, const int eNoN, const double w, const Vector<double>& N, const Array<double>& Nx,
     const Array<double>& al, const Array<double>& yl, const Array<double>& ksix, Array<double>& lR, Array3<double>& lK)
 {

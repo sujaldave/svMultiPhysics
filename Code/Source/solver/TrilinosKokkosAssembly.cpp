@@ -56,6 +56,8 @@ MeshData& mesh_data(Cache& cache, const ComMod& com_mod, const mshType& lM, cons
 {
   update_device_topology(cache, topology);
 
+  // Use the data again if nothing changed. The coordinates are compared only by
+  // address: the kernels refuse moving meshes, so the geometry stays the same.
   auto& m = cache.meshes[&lM];
   m.rebuilt = false;
   if (m.generation == topology.generation() && m.phys == phys && m.num_elements == lM.nEl &&

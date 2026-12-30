@@ -481,6 +481,9 @@ void bw_fluid_3d(ComMod& com_mod, const int eNoNw, const int eNoNq, const double
 //
 void construct_fluid(ComMod& com_mod, const mshType& lM, const SolutionStates& solutions)
 {
+  // Trilinos assembly can compute the volume terms of the whole mesh with a Kokkos
+  // element kernel. assemble_volume() then returns true and the loop below is not
+  // used (see TrilinosKokkosFluid.cpp for the cases that the kernel supports).
   if (com_mod.eq[com_mod.cEq].linear_algebra->assemble_volume(com_mod, lM, solutions, consts::EquationType::phys_fluid)) {
     return;
   }
@@ -1435,6 +1438,9 @@ void fluid_2d_m(ComMod& com_mod, const int vmsFlag, const int eNoNw, const int e
 
 
 /// @brief Element continuity residual.
+///
+/// The Kokkos kernel has a copy of this function: FluidKernel::continuity() in
+/// kernels/FluidElementKernel.h. Always change both.
 //
 void fluid_3d_c(ComMod& com_mod, const int vmsFlag, const int eNoNw, const int eNoNq, const double w, 
     const Array<double>& Kxi, const Vector<double>& Nw, const Vector<double>& Nq, const Array<double>& Nwx, 
@@ -1757,6 +1763,9 @@ void fluid_3d_c(ComMod& com_mod, const int vmsFlag, const int eNoNw, const int e
 ///  Modifies:
 ///    lR(dof,eNoN)  - Residual
 ///    lK(dof*dof,eNoN,eNoN) - Stiffness matrix
+///
+/// The Kokkos kernel has a copy of this function: FluidKernel::momentum() in
+/// kernels/FluidElementKernel.h. Always change both.
 //
 void fluid_3d_m(ComMod& com_mod, const int vmsFlag, const int eNoNw, const int eNoNq, const double w,
     const Array<double>& Kxi, const Vector<double>& Nw, const Vector<double>& Nq, const Array<double>& Nwx,
@@ -2228,6 +2237,12 @@ void fluid_3d_m(ComMod& com_mod, const int vmsFlag, const int eNoNw, const int e
 }
 
 
+/// @brief Viscosity mu for the shear rate gamma, its limit at high shear rate
+/// (mu_s) and its derivative with respect to gamma (mu_x).
+///
+/// The Kokkos kernel has a copy of this function: fluid_viscosity() in
+/// kernels/FluidElementKernel.h. Always change both.
+//
 void get_viscosity(const ComMod& com_mod, const dmnType& lDmn, double& gamma, double& mu, double& mu_s, double& mu_x)
 {
   using namespace consts;

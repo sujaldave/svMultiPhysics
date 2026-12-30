@@ -229,9 +229,15 @@ Tpetra
 Belos
 Ifpack2
 Amesos2
+Zoltan
 Zoltan2
 Kokkos
+KokkosKernels
+Xpetra
 ```
+
+See [README-trilinos.md](Code/Source/solver/README-trilinos.md) for the solvers and preconditioners, the Navier-Stokes
+bi-partition solver, the element assembly with Kokkos, and the build for NVIDIA GPUs.
 
 ## Building PETSc
 

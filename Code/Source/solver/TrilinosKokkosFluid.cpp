@@ -147,6 +147,7 @@ bool assemble_fluid(ComMod& com_mod, const mshType& lM, const SolutionStates& so
     case 8:  run<8>(cache, mesh, assembler, params); break;
     case 10: run<10>(cache, mesh, assembler, params); break;
   }
+  // As after the host loop, cDmn is the domain of the last element.
   if (lM.nEl > 0) {
     com_mod.cDmn = all_fun::domain(com_mod, lM, cEq, lM.nEl - 1);
   }

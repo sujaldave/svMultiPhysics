@@ -387,6 +387,7 @@ void Assembler::begin(const Topology& topology, Tpetra_MultiVector& overlap_rhs)
     throw std::runtime_error("[trilinos_assembly::Assembler] The topology has not been built.");
   }
 
+  // The matrices are allocated once for each topology and used again.
   if (overlap_matrix_ == Teuchos::null || topology_ != &topology || generation_ != topology.generation()) {
     numeric_export_.reset();
     overlap_matrix_ = Teuchos::rcp(new Tpetra_CrsMatrix(topology.overlap_graph()));
@@ -464,6 +465,8 @@ void Assembler::add_element(int num_elem_nodes, const int* eqN, const double* lK
   const int dof = topo.dof();
   const int dd = dof * dof;
 
+  // The positions come from the tables of the Topology, so there is no search in the
+  // matrix, only the search for the node pair in the nodal CSR layout.
   for (int a = 0; a < num_elem_nodes; ++a) {
     const int row_node = eqN[a];
     if (row_node == -1) {
@@ -545,6 +548,8 @@ Teuchos::RCP<Tpetra_CrsMatrix> Assembler::finish()
   if (!numeric_export_) {
     numeric_export_ = std::make_unique<NumericValueExport>(topo, *owned_matrix_);
   }
+  // If the numbering of the values does not fit (see NumericValueExport), Tpetra
+  // exports the whole matrix.
   if (!numeric_export_->apply(*overlap_matrix_, *owned_matrix_)) {
     owned_matrix_->resumeFill();
     owned_matrix_->setAllToScalar(0.0);

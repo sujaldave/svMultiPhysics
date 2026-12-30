@@ -25,6 +25,8 @@
 namespace trilinos_bipartition {
 namespace {
 
+/// @brief Result of one inner solve. The first guess is zero, so initial_norm is
+/// the norm of the right-hand side. final_norm is the norm of the true residual.
 struct BelosSolveStats
 {
   bool converged = false;
@@ -34,6 +36,7 @@ struct BelosSolveStats
   double final_norm = 0.0;
 };
 
+/// @brief Norm of a vector with one column.
 double norm2(const Tpetra_MultiVector& vector)
 {
   Teuchos::Array<double> norms(vector.getNumVectors());
@@ -41,6 +44,7 @@ double norm2(const Tpetra_MultiVector& vector)
   return norms[0];
 }
 
+/// @brief Dot product of two vectors with one column.
 double dot(const Tpetra_MultiVector& left, const Tpetra_MultiVector& right)
 {
   Teuchos::Array<Scalar_d> dots(left.getNumVectors());
@@ -48,6 +52,7 @@ double dot(const Tpetra_MultiVector& left, const Tpetra_MultiVector& right)
   return dots[0];
 }
 
+/// @brief New vector with the map and the number of columns of vector.
 Teuchos::RCP<Tpetra_MultiVector> clone_shape(
     const Tpetra_MultiVector& vector)
 {
@@ -55,6 +60,7 @@ Teuchos::RCP<Tpetra_MultiVector> clone_shape(
       new Tpetra_MultiVector(vector.getMap(), vector.getNumVectors()));
 }
 
+/// @brief initial minus the sum of coefficients[i] * basis[i] for i < active_basis.
 Teuchos::RCP<Tpetra_MultiVector> residual_from_basis(
     const Tpetra_MultiVector& initial,
     const std::vector<Teuchos::RCP<Tpetra_MultiVector>>& basis,
@@ -116,6 +122,8 @@ bool solve_projected_system(
   return true;
 }
 
+/// @brief Relative tolerance for Belos. It is raised if the absolute tolerance is
+/// reached first, because the FSILS solvers stop at either of the two.
 double effective_relative_tolerance(
     double rhs_norm,
     double relative_tolerance,
@@ -127,6 +135,11 @@ double effective_relative_tolerance(
   return std::max(relative_tolerance, absolute_tolerance / rhs_norm);
 }
 
+/// @brief Solve operator_ * solution = rhs with a Belos solver, starting from zero.
+///
+/// @param solver_type      "Block GMRES" or "Pseudoblock CG".
+/// @param max_iterations   GMRES: number of restart cycles. CG: number of iterations.
+/// @param krylov_dimension GMRES: iterations of one cycle. CG does not use it.
 BelosSolveStats solve_with_belos(
     const std::string& solver_type,
     const Teuchos::RCP<Tpetra_Operator>& operator_,
@@ -189,6 +202,8 @@ BelosSolveStats solve_with_belos(
   stats.converged = result == Belos::Converged;
   stats.iterations = manager->getNumIters();
 
+  // Belos tests its own estimate of the residual, which can differ from the true
+  // residual. Compute the norm of the true one.
   auto residual = clone_shape(*rhs);
   operator_->apply(*solution, *residual);
   residual->update(1.0, *rhs, -1.0);
@@ -196,6 +211,9 @@ BelosSolveStats solve_with_belos(
   return stats;
 }
 
+/// @brief Add one inner solve to the statistics of the equation: success,
+/// iterations and time are summed, the norms are those of the last solve. As in
+/// FSILS, dB is 10 times the natural logarithm of the norm ratio.
 void accumulate_inner_solve(
     fsi_linear_solver::FSILS_subLsType& fields,
     const BelosSolveStats& stats)
@@ -212,6 +230,7 @@ void accumulate_inner_solve(
   }
 }
 
+/// @brief Import the ghost values of X and copy X to the host array of the solver.
 void copy_solution_to_host(
     const Teuchos::RCP<Trilinos>& trilinos,
     double* solution)
@@ -225,6 +244,7 @@ void copy_solution_to_host(
   }
 }
 
+/// @brief Set the vectors to zero and drop the matrix, ready for the next Jacobian.
 void reset_trilinos_state_after_solve(
     const Teuchos::RCP<Trilinos>& trilinos)
 {
@@ -361,6 +381,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
         "[TrilinosBipartitionNS] ERROR: assembled Tpetra system is incomplete.");
   }
 
+  // Times and counters for SV_TRILINOS_BIPN_STATS
   Teuchos::Time total_timer("BIPN total");
   total_timer.start();
   double schur_seconds = 0.0;
@@ -368,6 +389,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   int cg_calls = 0;
   int cg_failures = 0;
   int cg_true_residual_failures = 0;
+  // Statistics of this linear solve, in the same variables as the FSILS NS solver
   auto& linear_solver = equation.FSILS;
   linear_solver.RI.success = false;
   linear_solver.GM.success = true;
@@ -390,17 +412,22 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
       rhs_exporter,
       rhs_needs_add_export ? Tpetra::ADD : Tpetra::REPLACE);
 
+  // Jacobi scaling with the diagonal matrix D: K <- D K D and F <- D F. The outlet
+  // vectors are scaled too. The solution is multiplied with D at the end.
   const double scaling_start=MPI_Wtime();
   auto diagonal = Teuchos::rcp(
       new Tpetra_Vector(trilinos_->Map));
   constructJacobiScaling(trilinos_, dirichlet_weights, *diagonal);
 
   const double scaling_seconds=MPI_Wtime()-scaling_start;
+  // Blocks A, B, C and L of the scaled matrix
   const double block_start=MPI_Wtime();
   auto blocks = build_trilinos_ns_block_system(
       trilinos_, nsd_, dof_, trilinos_->topology->generation(),
       *block_topology_cache_);
   const double block_seconds=MPI_Wtime()-block_start;
+  // Operators of the inner solves: A_m (A plus the outlet terms), Q_R (the inverse of
+  // the identity plus the outlet terms) and L + B^T Q_R B, applied factor by factor.
   auto momentum = Teuchos::rcp(new MomentumOperator(
       blocks.A, blocks.pressure_loads, blocks.flowrate_derivatives));
   auto resistance = Teuchos::rcp(new TrilinosResistanceOperator(
@@ -414,6 +441,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   Teuchos::RCP<Tpetra_Operator> pressure = Teuchos::rcp(new PressureSchurOperator(
       blocks.L, blocks.B, resistance_operator));
 
+  // <GMRES_Preconditioner> trilinos-resistance uses Q_R as the momentum preconditioner.
   Teuchos::RCP<Tpetra_Operator> momentum_resistance = Teuchos::null;
   if (equation.linear_algebra_gmres_preconditioner ==
       consts::PreconditionerType::PREC_TRILINOS_RESISTANCE) {
@@ -437,6 +465,8 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   pressure_reuse.muelu_cache = pressure_muelu_cache_;
   pressure_reuse.time_step = time_step_;
   pressure_reuse.topology_generation = trilinos_->topology->generation();
+  // The Schur AMG is built from the sparse matrix S0 = L + B^T B, the other pressure
+  // preconditioners from L.
   auto pressure_setup_matrix = blocks.L;
   if (equation.linear_algebra_cg_preconditioner ==
       consts::PreconditionerType::PREC_TRILINOS_SCHUR_AMG) {
@@ -448,6 +478,9 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
     timer.stop();
     schur_seconds = timer.totalElapsedTime();
   }
+  // With the Schur AMG, CG also uses S0: it applies S0 and adds the outlet terms
+  // ("explicit"). "factored" keeps the operator that applies the factors. Both give the
+  // same product.
   const std::string schur_operator=std::getenv("SV_TRILINOS_SCHUR_OPERATOR") ? std::getenv("SV_TRILINOS_SCHUR_OPERATOR") : "explicit";
   if (schur_operator!="explicit" && schur_operator!="factored")
     throw std::runtime_error("SV_TRILINOS_SCHUR_OPERATOR must be explicit or factored");
@@ -458,6 +491,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
     Kokkos::fence("explicit_schur_ready");
     operator_seconds=MPI_Wtime()-start;
   }
+  // Build the pressure preconditioner, or refresh the AMG of the last Jacobian.
   Teuchos::Time pressure_setup_timer("Pressure preconditioner setup");
   pressure_setup_timer.start();
   auto pressure_preconditioner = preconditioners::create_preconditioner(
@@ -469,6 +503,8 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   pressure_setup_timer.stop();
   amg_seconds = pressure_setup_timer.totalElapsedTime();
 
+  // Right-hand side of the two equations, R_m and R_c. It is also the first residual,
+  // because the first guess is zero.
   auto initial_momentum = block_topology_cache_->extract_velocity(*trilinos_->F);
   auto initial_continuity = block_topology_cache_->extract_pressure(*trilinos_->F);
   auto momentum_residual = clone_shape(*initial_momentum);
@@ -480,6 +516,8 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   const double continuity_norm = norm2(*initial_continuity);
   const double initial_norm = std::sqrt(
       momentum_norm * momentum_norm + continuity_norm * continuity_norm);
+  // As in ns_solver.cpp, RI.fNorm holds the square of the norm until the RI
+  // iteration has ended.
   linear_solver.RI.iNorm = initial_norm;
   linear_solver.RI.fNorm = initial_norm * initial_norm;
   linear_solver.RI.itr = 0;
@@ -488,6 +526,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   const double tolerance = std::max(
       linear_solver.RI.absTol,
       linear_solver.RI.relTol * initial_norm);
+  // Return a zero solution if the right-hand side is small enough (or not finite).
   if (!std::isfinite(initial_norm) || initial_norm <= tolerance) {
     Tpetra_MultiVector zero_velocity(blocks.velocity_map, 1);
     Tpetra_MultiVector zero_pressure(blocks.pressure_map, 1);
@@ -511,6 +550,10 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   const int max_basis = 2 * max_ri_iterations;
   const double tolerance_squared = tolerance * tolerance;
 
+  // Iteration i adds two directions: number 2i is the pressure direction (0, P) and
+  // number 2i+1 the velocity direction (U, 0). The images are the products of the Jacobian
+  // with each direction: (B P, L P) and (A_m U, C U). The first part belongs to the
+  // momentum equation, the second part to the continuity equation.
   std::vector<Teuchos::RCP<Tpetra_MultiVector>> velocity_basis(
       max_ri_iterations);
   std::vector<Teuchos::RCP<Tpetra_MultiVector>> pressure_basis(
@@ -530,11 +573,13 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   Teuchos::Time ri_timer("Trilinos NS RI solve");
   ri_timer.start();
 
+  // RI iteration: steps 1 to 4 of TrilinosBipartitionNS.h
   for (int iteration = 0; iteration < max_ri_iterations; ++iteration) {
     const int pressure_index = 2 * iteration;
     const int velocity_index = pressure_index + 1;
     previous_ri_norm_squared = ri_norm_squared;
 
+    // 1. Momentum predictor: A_m U = R_m
     velocity_basis[iteration] = Teuchos::rcp(
         new Tpetra_MultiVector(blocks.velocity_map, 1));
     const auto predictor = solve_with_belos(
@@ -549,6 +594,10 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
         linear_solver.GM.sD);
     accumulate_inner_solve(linear_solver.GM, predictor);
 
+    // 2. Pressure: (L + B^T Q_R B) P = R_c - C U
+    //
+    // The operator is an approximation of the Schur complement L - C A_m^-1 B: after
+    // the Jacobi scaling, C is approximately -B^T and A_m^-1 is approximately Q_R.
     auto pressure_rhs = Teuchos::rcp(
         new Tpetra_MultiVector(blocks.pressure_map, 1));
     blocks.C->apply(*velocity_basis[iteration], *pressure_rhs);
@@ -568,12 +617,18 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
         linear_solver.CG.sD);
     accumulate_inner_solve(linear_solver.CG, cg);
     ++cg_calls;
+    // cg_failures counts the solves that Belos reports as not converged. The second
+    // counter tests the true residual.
     cg_failures += !cg.converged;
     const double cg_target = std::max(
         linear_solver.CG.absTol, linear_solver.CG.relTol * cg.initial_norm);
     cg_true_residual_failures += !std::isfinite(cg.final_norm) ||
         cg.final_norm > cg_target * (1.0 + 1.e-6);
 
+    // 3. Momentum correction: A_m U = R_m - B P
+    //
+    // The right-hand side is stored in the place of the image A_m U, which replaces it
+    // below. The result U replaces the predictor.
     momentum_images[pressure_index] = Teuchos::rcp(
         new Tpetra_MultiVector(blocks.velocity_map, 1));
     blocks.B->apply(
@@ -598,6 +653,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
         linear_solver.GM.sD);
     accumulate_inner_solve(linear_solver.GM, correction);
 
+    // Images of the two new directions (B P is already there)
     momentum->apply(
         *velocity_basis[iteration], *momentum_images[velocity_index]);
 
@@ -611,6 +667,9 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
     blocks.C->apply(
         *velocity_basis[iteration], *continuity_images[velocity_index]);
 
+    // 4. Least squares: find the coefficients of all directions so far that give the
+    // smallest residual. dense_matrix holds the dot products of the images with each other,
+    // dense_rhs those with the right-hand side. Only the two new rows are computed.
     for (int row = pressure_index; row <= velocity_index; ++row) {
       for (int column = 0; column <= row; ++column) {
         const double value =
@@ -634,6 +693,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
       break;
     }
 
+    // New residual of both equations
     momentum_residual = residual_from_basis(
         *initial_momentum,
         momentum_images,
@@ -669,6 +729,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
     }
   }
 
+  // Residual of the continuity equation without the directions that were not accepted
   continuity_residual = residual_from_basis(
       *initial_continuity,
       continuity_images,
@@ -679,6 +740,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   linear_solver.RI.callD = ri_timer.totalElapsedTime();
   linear_solver.RI.itr = completed_iterations;
 
+  // Parts of the two equations in the squared residual norm, in percent
   const double final_continuity_norm = norm2(*continuity_residual);
   if (ri_norm_squared > 0.0) {
     linear_solver.Resc = static_cast<int>(
@@ -690,6 +752,8 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
     linear_solver.Resm = 0;
   }
 
+  // Reduction of the residual in the last iteration, as in ns_solver.cpp: 10 times the
+  // natural logarithm of the norm ratio
   if (previous_ri_norm_squared > 0.0 && ri_norm_squared > 0.0) {
     linear_solver.RI.dB =
         5.0 * std::log(ri_norm_squared / previous_ri_norm_squared);
@@ -711,6 +775,7 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
   }
   linear_solver.RI.fNorm = std::sqrt(ri_norm_squared);
 
+  // Solution: sum of the accepted directions times their coefficients
   auto velocity_solution = Teuchos::rcp(
       new Tpetra_MultiVector(blocks.velocity_map, 1));
   auto pressure_solution = Teuchos::rcp(
@@ -735,12 +800,15 @@ void TrilinosBipartitionNSSolver::solve_tpetra_system(
     }
   }
 
+  // Put velocity and pressure into one vector, undo the Jacobi scaling and copy the
+  // solution to the host.
   block_topology_cache_->scatter(
       *velocity_solution, *pressure_solution, trilinos_->X);
   trilinos_->X->elementWiseMultiply(
       1.0, *trilinos_->X, *diagonal, 0.0);
   copy_solution_to_host(trilinos_, solution);
   total_timer.stop();
+  // Print the largest times over the MPI processes, the counters and the norms.
   if (std::getenv("SV_TRILINOS_BIPN_STATS")) {
     const double local_times[] = {total_timer.totalElapsedTime(), schur_seconds,
         amg_seconds, linear_solver.CG.callD, linear_solver.GM.callD,

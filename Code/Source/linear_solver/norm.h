@@ -3,6 +3,8 @@
 
 #include "fils_struct.hpp"
 
+// The namespace is not called 'norm': with a CUDA build of Trilinos, nvcc compiles
+// these files too, and the CUDA headers define a global function norm().
 namespace fsils_norm {
 
 using namespace fsi_linear_solver;

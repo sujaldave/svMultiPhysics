@@ -43,6 +43,7 @@ struct CopyCrsValuesFunctor
   }
 };
 
+/// @brief Component of a scalar unknown: 0 to nsd-1 velocity, nsd pressure.
 int dof_component(GO gid, GO index_base, int dof)
 {
   int component = static_cast<int>((gid - index_base) % dof);
@@ -52,6 +53,7 @@ int dof_component(GO gid, GO index_base, int dof)
   return component;
 }
 
+/// @brief Map with the given global ids of this process, on the communicator of full_map.
 Teuchos::RCP<const Tpetra_Map> make_submap(
     const Teuchos::RCP<const Tpetra_Map>& full_map,
     const std::vector<GO>& gids)
@@ -63,6 +65,7 @@ Teuchos::RCP<const Tpetra_Map> make_submap(
       full_map->getComm()));
 }
 
+/// @brief Copy the rows of source that are in sub_map.
 Teuchos::RCP<Tpetra_MultiVector> import_to_submap(
     const Tpetra_MultiVector& source,
     const Teuchos::RCP<const Tpetra_Map>& sub_map)
@@ -186,6 +189,7 @@ class TrilinosNSBlockTopologyCache::Implementation
         same_map(full_map, matrix.getRowMap());
     }
 
+    /// Copy the values of one block out of the full matrix, on the device.
     static void refresh_values(
         const Tpetra_CrsMatrix& source,
         Tpetra_CrsMatrix& destination,
@@ -369,6 +373,7 @@ TrilinosNSBlockSystem TrilinosNSBlockTopologyCache::create_system(
   TrilinosNSBlockSystem system;
   system.velocity_map = cache.velocity_map;
   system.pressure_map = cache.pressure_map;
+  // New matrices on the kept graphs, with the values of this Jacobian
   system.A = Teuchos::rcp(new Tpetra_CrsMatrix(cache.A_graph));
   system.B = Teuchos::rcp(new Tpetra_CrsMatrix(cache.B_graph));
   system.C = Teuchos::rcp(new Tpetra_CrsMatrix(cache.C_graph));
@@ -387,6 +392,7 @@ TrilinosNSBlockSystem TrilinosNSBlockTopologyCache::create_system(
       *trilinos->K, *system.L, cache.L_plan, "svmp_ns_refresh_L");
   Kokkos::fence("svmp_ns_block_value_refresh");
 
+  // Vectors of the coupled outlets on the velocity rows, null for outlets without a resistance
   system.pressure_loads.reserve(trilinos->bdryPressureLoadVec_list.size());
   for (std::size_t i=0; i<trilinos->bdryPressureLoadVec_list.size(); ++i) {
     const auto& vector=trilinos->bdryPressureLoadVec_list[i];
@@ -530,6 +536,7 @@ Teuchos::RCP<const Tpetra_Map> MomentumOperator::getRangeMap() const
   return A_->getRangeMap();
 }
 
+/// Work vectors of apply(), kept as long as the number of columns is the same.
 class PressureSchurOperator::Workspace
 {
   public:
@@ -608,6 +615,7 @@ void PressureSchurOperator::apply(const Tpetra_MultiVector& X,
   auto& transformed_velocity = *workspace_->transformed_velocity;
   auto& pressure = *workspace_->pressure;
 
+  // result = L X + B^T Q_R B X
   L_->apply(X, result);
   B_->apply(X, velocity);
   if (resistance_operator_ != Teuchos::null) {

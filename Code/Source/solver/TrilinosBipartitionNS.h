@@ -22,7 +22,12 @@
  *                               of the inner solves, and AMG reuse;
  *  - TrilinosSolverOptions      SV_TRILINOS_* environment options.
  *
- * Each RI iteration, as in FSILS:
+ * The linear system of one Newton iteration, momentum equation first:
+ *
+ *   A_m U + B P = R_m
+ *   C   U + L P = R_c
+ *
+ * Each RI (outer) iteration, as in FSILS:
  *  1. momentum predictor: GMRES on A_m U = R_m, where A_m = A plus the coupled
  *     outlet terms, preconditioned by <GMRES_Preconditioner>;
  *  2. pressure: CG on (L + B^T Q_R B) P = R_c - C U, preconditioned by

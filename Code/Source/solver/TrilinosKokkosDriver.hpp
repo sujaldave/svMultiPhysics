@@ -21,14 +21,25 @@
 //     //   lR      element residual, lR[a*dof + i]
 //     KOKKOS_INLINE_FUNCTION void gauss(int domain, const GaussPoint& gp, const double* KOKKOS_RESTRICT yl,
 //         double* KOKKOS_RESTRICT lK, double* KOKKOS_RESTRICT lR) const;
+//   };
 //
 // lK and lR are element-local arrays; KOKKOS_RESTRICT lets the compiler keep
 // them in registers instead of reloading them after every store.
-//   };
 //
 // The driver gathers the nodal state, loops over Gauss points with cached
 // geometry and adds the element arrays into the overlap CRS storage through
 // the entry offsets of the Topology.
+//
+// To add a physics:
+//   1. Write its Kernel in kernels/ (examples: HeatFElementKernel.h for one
+//      unknown per node, FluidElementKernel.h for four).
+//   2. Write assemble_<physics>() like in TrilinosKokkosHeatF.cpp. It refuses the
+//      cases that the kernel does not support, fills the nodal state and the
+//      parameters of each domain, and starts run_element_loop(). Declare it in
+//      TrilinosKokkosPhysics.h and add the files to CMakeLists.txt.
+//   3. Add the physics to assemble_volume() in TrilinosKokkosAssembly.cpp.
+//   4. Call LinearAlgebra::assemble_volume() at the start of its construct_*
+//      function.
 
 #ifdef WITH_TRILINOS
 
@@ -59,7 +70,7 @@ struct GaussPoint {
   double w;            // Gauss weight times Jacobian
   const double* N;     // shape functions, N[a]
   const double* Nx;    // gradients, Nx[i + 3*a]
-  const double* ksix;  // inverse metric tensor, ksix[i + 3*j]
+  const double* ksix;  // element metric tensor, sum over k of dxi_k/dx_i * dxi_k/dx_j, ksix[i + 3*j]
   const double* Nxx;   // second derivatives, Nxx[k + 6*a] (xx, yy, zz, xy, yz, zx), or nullptr
 };
 
@@ -154,6 +165,7 @@ struct ElementLoop {
   static constexpr int DD = D * D;
   static constexpr int W = Kernel::state_width;
 
+  // Element data of the mesh (see MeshData)
   View2<int> ien;
   View2<int> entries;
   View2<LO> offsets;
@@ -162,9 +174,13 @@ struct ElementLoop {
   View3<double> geometry;
   View2<double> shapes;
   View1<double> weights;
+  // Matrix positions (see DeviceTopology), nodal state (node, k < W), and the
+  // values of the overlap matrix and vector
   View1<LO> entry_offsets;
   View2<double> state;
   Values target;
+  // The kernel, and the flags of MeshData. atomics is true if more than one
+  // thread runs: elements of two threads can share a node.
   Kernel kernel;
   int nG;
   bool linear_shape;
@@ -185,11 +201,13 @@ struct ElementLoop {
   KOKKOS_INLINE_FUNCTION
   void operator()(const int e) const
   {
+    // Elements of another physics are skipped.
     const int dmn = domain(e);
     if (dmn < 0) {
       return;
     }
 
+    // Nodal state of the element
     double yl[W * N];
     for (int a = 0; a < N; ++a) {
       const int node = ien(e, a);
@@ -198,6 +216,7 @@ struct ElementLoop {
       }
     }
 
+    // Element matrix and residual: sum over the Gauss points
     double lK[DD * N * N];
     double lR[D * N];
     for (int i = 0; i < DD * N * N; ++i) {
@@ -218,6 +237,7 @@ struct ElementLoop {
       kernel.gauss(dmn, gp, yl, lK, lR);
     }
 
+    // Add the residual to the overlap vector and the matrix to the overlap matrix.
     for (int a = 0; a < N; ++a) {
       for (int i = 0; i < D; ++i) {
         add(target.rhs(elem_rhs_lids(e, a * D + i), 0), lR[a * D + i]);

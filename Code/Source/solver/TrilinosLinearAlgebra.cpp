@@ -84,11 +84,9 @@ void TrilinosLinearAlgebra::assemble(ComMod& com_mod, const int num_elem_nodes, 
   }
 }
 
-/// @brief Check the validity of the precondition and assembly options. 
-/// 
-/// Trilinos can use fsils or trilinos for assembly.
-//
 /// @brief Assemble volume terms with a Kokkos element kernel when one applies.
+///
+/// Returns false if the caller must run its own element loop.
 bool TrilinosLinearAlgebra::assemble_volume(ComMod& com_mod, const mshType& lM, const SolutionStates& solutions,
     consts::EquationType phys)
 {
@@ -98,6 +96,10 @@ bool TrilinosLinearAlgebra::assemble_volume(ComMod& com_mod, const mshType& lM, 
   return impl->assemble_volume(com_mod, lM, solutions, phys);
 }
 
+/// @brief Check the validity of the precondition and assembly options.
+///
+/// Trilinos can use fsils or trilinos for assembly.
+//
 void TrilinosLinearAlgebra::check_options(const consts::PreconditionerType prec_cond_type, 
     const consts::LinearAlgebraType assembly_type)
 {

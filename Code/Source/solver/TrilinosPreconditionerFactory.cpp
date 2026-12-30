@@ -37,6 +37,7 @@ namespace preconditioners {
 
 namespace {
 
+/// @brief Whether both maps have the same global ids in the same order on this process.
 bool same_local_map(const Tpetra_Map& a,const Tpetra_Map& b) {
   const auto x=a.getLocalElementList(),y=b.getLocalElementList();
   return a.getGlobalNumElements()==b.getGlobalNumElements() &&
@@ -77,6 +78,7 @@ void validate_matrix(
   }
 }
 
+/// @brief Whether a row of any process has a zero on the diagonal. Collective.
 bool has_zero_diagonal(
     const Teuchos::RCP<Tpetra_CrsMatrix>& matrix)
 {
@@ -101,6 +103,9 @@ bool has_zero_diagonal(
   return global_has_zero != 0;
 }
 
+/// @brief The matrix itself, or a copy with 1 for each zero or missing diagonal entry.
+///
+/// Ifpack2 and MueLu divide by the diagonal.
 Teuchos::RCP<Tpetra_CrsMatrix> copy_with_repaired_diagonal(
     const Teuchos::RCP<Tpetra_CrsMatrix>& matrix)
 {
@@ -155,6 +160,9 @@ Teuchos::RCP<Tpetra_CrsMatrix> copy_with_repaired_diagonal(
   return repaired;
 }
 
+/// @brief AMG hierarchy for trilinos-ml: smoothed aggregation with Gauss-Seidel smoothers.
+///
+/// CG needs a symmetric preconditioner, so the pressure block uses the symmetric variant.
 Teuchos::RCP<Tpetra_Operator> create_muelu_preconditioner(
     const Teuchos::RCP<Tpetra_CrsMatrix>& matrix,
     SolverRole role)
@@ -174,6 +182,8 @@ Teuchos::RCP<Tpetra_Operator> create_muelu_preconditioner(
   parameters.set("aggregation: min agg size", 2);
   parameters.set("aggregation: max agg size", 8);
   parameters.set("aggregation: ordering", "natural");
+  // On the GPU, MueLu rejects this drop scheme together with this measure. CUDA
+  // builds use the MueLu defaults for both.
 #if !defined(KOKKOS_ENABLE_CUDA)
   parameters.set("aggregation: drop scheme", "classical");
   parameters.set(
@@ -202,9 +212,13 @@ Teuchos::RCP<Tpetra_Operator> create_muelu_preconditioner(
       Teuchos::rcp_static_cast<Tpetra_Operator>(matrix), parameters);
 }
 
-// Scale Jacobi damping using a fine-level Gershgorin spectral bound instead
-// of a mesh-specific constant (a fixed 0.8 diverged in the CUDA experiment).
-// The V-cycle uses matching pre/post sweeps for pressure CG.
+/// @brief Upper bound of the largest eigenvalue of D^-1 S (Gershgorin), where D is the
+/// diagonal of S.
+///
+/// The Schur AMG uses 1.8 divided by this bound as the Jacobi damping factor. A constant
+/// factor is not safe: Jacobi diverges if the factor is larger than 2 divided by the
+/// largest eigenvalue, and the eigenvalue depends on the mesh. The V-cycle uses matching
+/// pre/post sweeps for pressure CG.
 double schur_spectral_bound(
     const Teuchos::RCP<Tpetra_CrsMatrix>& matrix)
 {
@@ -342,6 +356,12 @@ double schur_power_bound(const Teuchos::RCP<Tpetra_CrsMatrix>& matrix,
   return std::isfinite(estimate) && estimate>0.0 ? std::min(gershgorin,1.1*estimate) : gershgorin;
 }
 
+/// @brief AMG hierarchy for trilinos-schur-amg: plain (unsmoothed) aggregation.
+///
+/// @param matrix          S0 = L + B^T B, see MueLuReuseCache::schur_matrix().
+/// @param bound           Upper bound of the largest eigenvalue of D^-1 S0, for the Jacobi damping.
+/// @param reuse_transfers Keep the transfer operators when the hierarchy is refreshed.
+/// @param options         Choices from the environment, see schur_amg_options().
 Teuchos::RCP<Tpetra_Operator> create_schur_amg(
     const Teuchos::RCP<Tpetra_CrsMatrix>& matrix, double bound, bool reuse_transfers,
     const SchurAMGOptions& options)
@@ -388,6 +408,7 @@ Teuchos::RCP<Tpetra_Operator> create_schur_amg(
   }
   auto result=MueLu::CreateTpetraPreconditioner(
       Teuchos::rcp_static_cast<Tpetra_Operator>(matrix), parameters);
+  // The eigenvalue bound of 200 above is valid for at most 200 coarse rows.
   if (options.coarse=="chebyshev" &&
       (overrides.list==Teuchos::null || !overrides.list->isParameter("coarse: type"))) {
     using Matrix=Xpetra::Matrix<double,LO,GO,Node>;
@@ -409,15 +430,18 @@ Teuchos::RCP<Tpetra_Operator> create_schur_amg(
   return result;
 }
 
+/// @brief Compare two MueLu names. Upper and lower case are the same.
 bool same_name(const std::string& a,const std::string& b) {
   return a.size()==b.size() && std::equal(a.begin(),a.end(),b.begin(),
       [](unsigned char x,unsigned char y) { return std::tolower(x)==std::tolower(y); });
 }
 
+/// @brief Text value of a list entry, empty if the list does not have it.
 std::string string_entry(const Teuchos::ParameterList& list,const std::string& name) {
   return list.isType<std::string>(name) ? list.get<std::string>(name) : std::string();
 }
 
+/// @brief The "relaxation: type" of the smoother, empty if the list does not have it.
 std::string relaxation_type(const Teuchos::ParameterList& list) {
   return list.isSublist("smoother: params") ?
       string_entry(list.sublist("smoother: params"),"relaxation: type") : std::string();
@@ -486,8 +510,13 @@ Teuchos::RCP<Tpetra_CrsMatrix> build_schur_preconditioning_matrix(
       *product, L->getDomainMap(), L->getRangeMap());
 }
 
-// The block topology cache supplies stable input graphs. Numeric SpGEMM
-// reuses the product graph; the union graph and scatter plans are built once.
+/// @brief S0 = L + B^T B, the matrix of the Schur AMG, with the data to compute its
+/// values again for the next Jacobian.
+///
+/// The block topology cache supplies stable input graphs, so the graph of the product
+/// B^T B and the graph of S0 are built once. A "plan" holds the position in the values
+/// of S0 for each entry of L or of the product. A new Jacobian needs only the values of
+/// the product and two sums.
 class SchurMatrixStorage {
 public:
   using LocalMatrix=Tpetra_CrsMatrix::local_matrix_device_type;
@@ -517,6 +546,7 @@ public:
   Kokkos::View<Value*,Device> bt_values,c_values;
   Plan c_plan;
 
+  /// Compute the values of C = B^T B with the kept graphs.
   void cached_product(const Tpetra_CrsMatrix& B) {
     const auto b=B.getLocalMatrixDevice();
     const auto source=bt_source;
@@ -559,14 +589,15 @@ public:
     return true;
   }
 
-  // Returns false (Tpetra product retained) unless the cached product is
-  // valid and reproduces the Tpetra-built S0 that this call compares it with.
+  // Prints why the cached product is not used (SV_TRILINOS_AMG_DETAILS). Returns false.
   static bool decline(const char* reason) {
     if (std::getenv("SV_TRILINOS_AMG_DETAILS"))
       std::cout << "[SchurAMG] cached B^T B product not used: " << reason << std::endl;
     return false;
   }
 
+  // Prepares the cached product. Returns false (Tpetra product retained) unless it is
+  // valid and reproduces the Tpetra-built S0 that this call compares it with.
   bool enable_cached(const Tpetra_CrsMatrix& L,const Tpetra_CrsMatrix& B) {
     const char* policy=std::getenv("SV_TRILINOS_SCHUR_PRODUCT");
     const std::string choice=policy ? policy : "auto";
@@ -574,8 +605,8 @@ public:
       throw std::runtime_error("SV_TRILINOS_SCHUR_PRODUCT must be auto, cached or tpetra");
     if (choice=="tpetra") return decline("SV_TRILINOS_SCHUR_PRODUCT=tpetra");
     // On host execution spaces Tpetra's Gustavson reuse kernel is faster than
-    // KokkosKernels SpGEMM (iliac, one M4 core: 16 vs 22 ms per Jacobian). On
-    // devices Tpetra re-forms the transpose matrix on every call instead.
+    // KokkosKernels SpGEMM. On devices Tpetra re-forms the transpose matrix on
+    // every call instead.
     if (choice=="auto" &&
         Kokkos::SpaceAccessibility<Kokkos::HostSpace,typename Device::memory_space>::accessible)
       return decline("host execution space (SV_TRILINOS_SCHUR_PRODUCT=cached forces it)");
@@ -687,6 +718,8 @@ public:
     return true;
   }
 
+  /// Position in the values of target for each entry of source. Both matrices have the
+  /// same rows, and the graph of target contains the graph of source.
   static Plan plan(const Tpetra_CrsMatrix& source,const Tpetra_CrsMatrix& target) {
     const auto a=source.getCrsGraph()->getLocalGraphHost();
     const auto b=target.getCrsGraph()->getLocalGraphHost();
@@ -705,6 +738,7 @@ public:
     Kokkos::deep_copy(result,host);
     return result;
   }
+  /// target += source, with the positions from plan().
   static void add_values(const Tpetra_CrsMatrix& source,Tpetra_CrsMatrix& target,const Plan& offsets) {
     const auto a=source.getLocalMatrixDevice();
     const auto b=target.getLocalMatrixDevice();
@@ -719,6 +753,7 @@ Teuchos::RCP<Tpetra_CrsMatrix> MueLuReuseCache::schur_matrix(
   validate_matrix(consts::PreconditionerType::PREC_TRILINOS_SCHUR_AMG,L);
   if (B==Teuchos::null || !B->isFillComplete() || !B->getDomainMap()->isSameAs(*L->getDomainMap()))
     throw std::runtime_error("Schur matrix: incompatible coupling block");
+  // Build everything again on all processes if the graph has changed on one of them.
   int changed=!schur_storage_ || schur_storage_->generation!=generation ||
     schur_storage_->L_graph.getRawPtr()!=L->getCrsGraph().getRawPtr() ||
     schur_storage_->B_graph.getRawPtr()!=B->getCrsGraph().getRawPtr();
@@ -909,11 +944,15 @@ Teuchos::RCP<PreconditionerHandle> create_preconditioner(
   auto handle = Teuchos::rcp(
       new PreconditionerHandle(type, role));
 
+  // trilinos-diagonal: there is nothing to build. The Jacobi scaling of the whole system
+  // already does the work of this preconditioner.
   if (type ==
       consts::PreconditionerType::PREC_TRILINOS_DIAGONAL) {
     return handle;
   }
 
+  // trilinos-resistance: the inverse of the identity plus the outlet terms, which the
+  // caller has built (see TrilinosResistanceOperator.h).
   if (type ==
       consts::PreconditionerType::PREC_TRILINOS_RESISTANCE) {
     if (role != SolverRole::momentum_gmres) {
@@ -942,6 +981,7 @@ Teuchos::RCP<PreconditionerHandle> create_preconditioner(
   }
 
   validate_matrix(type, matrix);
+  // trilinos-schur-amg: AMG for the pressure solve. The matrix is S0 = L + B^T B.
   if (type == consts::PreconditionerType::PREC_TRILINOS_SCHUR_AMG) {
     if (role != SolverRole::pressure_cg) {
       throw std::runtime_error("[SchurAMG] Only valid for pressure CG.");
@@ -958,6 +998,8 @@ Teuchos::RCP<PreconditionerHandle> create_preconditioner(
       bound=schur_power_bound(matrix,reuse.muelu_cache!=Teuchos::null ?
           reuse.muelu_cache->power_vector_ : scratch,bound);
     }
+    // The damping uses a bound that is 5% larger. The hierarchy is kept as long as the
+    // bound of a new matrix stays below it.
     if (policy=="fresh" || reuse.muelu_cache==Teuchos::null) {
       handle->muelu_operator_=create_schur_amg(matrix,bound*1.05,false,options);
     } else {
@@ -1018,8 +1060,10 @@ Teuchos::RCP<PreconditionerHandle> create_preconditioner(
     return handle;
   }
 
+  // The types below divide by the diagonal, so it must not have a zero.
   handle->setup_matrix_ = copy_with_repaired_diagonal(matrix);
 
+  // trilinos-ml: AMG for one block
   if (type == consts::PreconditionerType::PREC_TRILINOS_ML) {
     if (reuse.muelu_cache != Teuchos::null) {
       if (reuse.time_step < 0 || reuse.topology_generation == 0) {
@@ -1060,6 +1104,9 @@ Teuchos::RCP<PreconditionerHandle> create_preconditioner(
     return handle;
   }
 
+  // The other types are Ifpack2 preconditioners: Jacobi, or additive Schwarz with an
+  // incomplete factorization on each process. The settings are the same as in
+  // setPreconditioner() of trilinos_impl.cpp.
   Ifpack2::Factory factory;
   Teuchos::ParameterList parameters;
 

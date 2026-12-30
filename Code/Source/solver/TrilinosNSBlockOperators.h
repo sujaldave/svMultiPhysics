@@ -35,9 +35,9 @@ namespace trilinos_bipartition {
  * @brief Owns the Tpetra maps and materialized blocks of one NS Jacobian.
  *
  * For the scalar global Jacobian
- * [
+ * \f[
  * J = \begin{pmatrix} A & B \\ C & L \end{pmatrix},
- * ]
+ * \f]
  * velocity rows and columns use @ref velocity_map, while pressure rows and
  * columns use @ref pressure_map. Boundary vectors are restricted to the
  * velocity map for use by the momentum and resistance operators.
@@ -169,7 +169,7 @@ class MomentumOperator final : public Tpetra_Operator
         const std::vector<Teuchos::RCP<Tpetra_MultiVector>>& flowrate_derivatives);
 
     /**
-     * @brief Apply $Y=\beta Y+\alpha A_mX$.
+     * @brief Apply \f$Y=\beta Y+\alpha A_mX\f$.
      * @param X Input multivector on the velocity map.
      * @param Y Output multivector on the velocity map.
      * @param mode Transpose mode; transpose is unsupported when outlet terms
@@ -189,13 +189,22 @@ class MomentumOperator final : public Tpetra_Operator
     Teuchos::RCP<const Tpetra_Map> getRangeMap() const override;
 
   private:
-    std::unique_ptr<LowRankUpdate> low_rank_;
+    std::unique_ptr<LowRankUpdate> low_rank_; ///< Sum of the terms p_f d_f^T.
     Teuchos::RCP<Tpetra_CrsMatrix> A_; ///< Materialized momentum block.
     std::vector<Teuchos::RCP<Tpetra_MultiVector>> pressure_loads_; ///< p_f of each outlet.
     std::vector<Teuchos::RCP<Tpetra_MultiVector>> flowrate_derivatives_; ///< d_f of each outlet.
 };
 
-// Explicit L+B^T B with exact B^T(Q_R-I)B outlet corrections.
+/**
+ * @class ExplicitPressureSchurOperator
+ * @brief The operator of PressureSchurOperator, applied with one sparse matrix.
+ *
+ * It evaluates \f$S_0 x + B^T (Q_R - I) B x\f$, where \f$S_0 = L + B^T B\f$ is the
+ * sparse matrix that MueLuReuseCache::schur_matrix() builds for the Schur AMG.
+ * The second term has one rank per outlet and is applied as a LowRankUpdate.
+ * One product with \f$S_0\f$ replaces the products with L, B and \f$B^T\f$. This is
+ * the default with the Schur AMG (see SV_TRILINOS_SCHUR_OPERATOR).
+ */
 class ExplicitPressureSchurOperator final : public Tpetra_Operator {
 public:
   ExplicitPressureSchurOperator(const Teuchos::RCP<Tpetra_CrsMatrix>& S,
@@ -210,8 +219,8 @@ public:
   Teuchos::RCP<const Tpetra_Map> getDomainMap() const override { return S_->getDomainMap(); }
   Teuchos::RCP<const Tpetra_Map> getRangeMap() const override { return S_->getRangeMap(); }
 private:
-  Teuchos::RCP<Tpetra_CrsMatrix> S_;
-  LowRankUpdate correction_;
+  Teuchos::RCP<Tpetra_CrsMatrix> S_; ///< S_0 = L + B^T B.
+  LowRankUpdate correction_;         ///< B^T (Q_R - I) B.
 };
 
 /**
@@ -219,11 +228,11 @@ private:
  * @brief Matrix-free pressure operator used by the inner CG solve.
  *
  * The operator evaluates
- * [
+ * \f[
  * S_p x = Lx + B^T Q_R Bx,
- * ]
- * where $Q_R$ is the resistance transform. A null resistance operator is
- * interpreted as identity, yielding $L+B^TB$.
+ * \f]
+ * where \f$Q_R\f$ is the resistance transform. A null resistance operator is
+ * interpreted as identity, yielding \f$L+B^TB\f$.
  *
  * Temporary pressure and velocity multivectors are allocated on first use and
  * reused by subsequent applications with the same column count. Access is
@@ -248,7 +257,7 @@ class PressureSchurOperator final : public Tpetra_Operator
     ~PressureSchurOperator() override;
 
     /**
-     * @brief Apply $Y=\beta Y+\alpha S_pX$.
+     * @brief Apply \f$Y=\beta Y+\alpha S_pX\f$.
      * @param X Input multivector on the pressure map.
      * @param Y Output multivector on the pressure map.
      * @param mode Transpose mode; only Teuchos::NO_TRANS is supported.
@@ -284,9 +293,8 @@ class PressureSchurOperator final : public Tpetra_Operator
  * @throws std::runtime_error If dimensions are invalid or the full matrix is
  *         unavailable or not fill complete.
  *
- * This initial extraction path copies rows through Tpetra's host interface.
- * Later cached-graph assembly can populate the same block-system contract
- * directly without changing the solver-facing API.
+ * This overload builds the maps and graphs of the blocks for one call. The NS
+ * solver uses the next overload, which keeps them between Jacobians.
  */
 TrilinosNSBlockSystem build_trilinos_ns_block_system(
     const Teuchos::RCP<Trilinos>& trilinos,

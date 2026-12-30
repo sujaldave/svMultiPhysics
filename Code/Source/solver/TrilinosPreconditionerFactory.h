@@ -37,7 +37,7 @@ enum class SolverRole
   pressure_cg     ///< Pressure-space Schur CG solve.
 };
 
-class SchurMatrixStorage;
+class SchurMatrixStorage;    // S0 = L + B^T B with its graphs, defined in the .cpp file
 class PreconditionerHandle;
 struct PreconditionerReuseContext;
 
@@ -55,6 +55,17 @@ struct PreconditionerReuseContext;
 class MueLuReuseCache
 {
   public:
+    /**
+     * @brief Return S0 = L + B^T B, the matrix of the Schur AMG.
+     *
+     * The first call builds the graphs and the values. A later call with the same
+     * graphs computes only new values, in the same matrix. All processes must call
+     * this function together.
+     * @param L Pressure block.
+     * @param B Gradient block (pressure to velocity).
+     * @param generation Topology generation of the equation.
+     * @return Matrix that this cache owns. The next call changes its values.
+     */
     Teuchos::RCP<Tpetra_CrsMatrix> schur_matrix(
         const Teuchos::RCP<Tpetra_CrsMatrix>& L,
         const Teuchos::RCP<Tpetra_CrsMatrix>& B, std::size_t generation);
@@ -85,21 +96,25 @@ class MueLuReuseCache
     std::size_t skip_count() const;
 
   private:
+    /// @brief Whether the hierarchy of trilinos-ml can be refreshed for this matrix.
     bool matches(
         SolverRole role,
         const Tpetra_CrsMatrix& matrix,
         const PreconditionerReuseContext& reuse) const;
 
+    /// @brief Store the data that matches() compares.
     void store_signature(
         SolverRole role,
         const Teuchos::RCP<Tpetra_CrsMatrix>& matrix,
         const PreconditionerReuseContext& reuse);
 
+    // Schur AMG
     std::shared_ptr<SchurMatrixStorage> schur_storage_;
-    bool schur_ = false;
-    std::string coarse_policy_;
-    double damping_bound_ = 0.0;
+    bool schur_ = false;           // hierarchy_ is a complete Schur AMG hierarchy
+    std::string coarse_policy_;    // options that the hierarchy was built with
+    double damping_bound_ = 0.0;   // eigenvalue bound in the Jacobi damping
     Teuchos::RCP<const Tpetra_CrsGraph> schur_graph_;
+    // Signature of the matrix that the hierarchy was built from
     bool initialized_ = false;
     SolverRole role_ = SolverRole::momentum_gmres;
     int time_step_ = -1;
@@ -109,9 +124,11 @@ class MueLuReuseCache
     std::size_t global_entries_ = 0;
     std::size_t local_rows_ = 0;
     std::size_t local_entries_ = 0;
+    // Counters for SV_TRILINOS_BIPN_STATS
     std::size_t build_count_ = 0;
     std::size_t reuse_count_ = 0;
     std::size_t skip_count_ = 0;
+    // First guess of the power iteration (SV_TRILINOS_SCHUR_DAMPING=power)
     Teuchos::RCP<Tpetra_Vector> power_vector_;
     Teuchos::RCP<const Tpetra_Map> domain_map_;
     Teuchos::RCP<const Tpetra_Map> range_map_;
@@ -140,6 +157,7 @@ struct PreconditionerReuseContext
  * B maps pressure to velocity. Tpetra handles distributed transpose products,
  * including off-rank contributions. Resistance remains in PressureSchurOperator;
  * its dense low-rank corrections are deliberately not inserted into this matrix.
+ * The solver uses MueLuReuseCache::schur_matrix(), which keeps the graphs.
  */
 Teuchos::RCP<Tpetra_CrsMatrix> build_schur_preconditioning_matrix(
     const Teuchos::RCP<Tpetra_CrsMatrix>& L,
@@ -176,8 +194,8 @@ void apply_schur_amg_overrides(Teuchos::ParameterList& parameters,
  * @param role Momentum-GMRES or pressure-CG usage.
  * @param matrix Fill-complete square matrix used for map validation and
  *        Ifpack2 or MueLu setup. For trilinos-schur-amg this must be L + B^T B
- *        from build_schur_preconditioning_matrix(). It may be null only for
- *        the diagonal policy.
+ *        from MueLuReuseCache::schur_matrix(). It may be null only for the
+ *        diagonal policy.
  * @param resistance_operator Velocity-space resistance transform required by
  *        the resistance policy.
  * @param reuse Optional equation-local MueLu cache and current solve epoch.
