@@ -75,6 +75,15 @@ class SolutionStates;
  * same value, and the result depends neither on the number of processes nor on
  * restarts.
  *
+ * ## Mesh
+ *
+ * A fluctuation of frequency @f$f@f$ carried by the flow at speed @f$u@f$ is
+ * @f$u/f@f$ long. With 8 linear elements and 20 time steps per wavelength, and
+ * a spectral radius of 0.5, the discretization takes about 5% of its amplitude
+ * over each wavelength. With 3 elements or fewer it takes more than 70%. Most of
+ * the white noise, which reaches up to the frequency @f$1/(2 \Delta t)@f$, is
+ * therefore lost close to the face.
+ *
  * ## References
  *  - M. Klein, A. Sadiki, J. Janicka. A digital filter based generation of
  *    inflow data for spatially developing direct numerical or large eddy
