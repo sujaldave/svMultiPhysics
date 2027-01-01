@@ -456,6 +456,8 @@ const std::string BoundaryConditionRCRParameters::xml_element_name_ =
     "RCR_values";
 const std::string CouplingInterfaceParameters::xml_element_name_ =
     "Coupling_interface";
+const std::string VelocityFluctuationsParameters::xml_element_name_ =
+    "Velocity_fluctuations";
 
 /// @brief RCR values for Neumann BC type.
 BoundaryConditionRCRParameters::BoundaryConditionRCRParameters() {
@@ -512,6 +514,41 @@ void CouplingInterfaceParameters::print_parameters() {
   std::cout << std::endl;
   std::cout << "---------------------------------" << std::endl;
   std::cout << "Coupling interface parameters" << std::endl;
+  std::cout << "---------------------------------" << std::endl;
+  auto params_name_value = get_parameter_list();
+  for (auto &[key, value] : params_name_value) {
+    std::cout << key << ": " << value << std::endl;
+  }
+}
+
+VelocityFluctuationsParameters::VelocityFluctuationsParameters() {
+  // A parameter that must be defined.
+  bool required = true;
+
+  set_parameter("Turbulence_intensity", 0.0, required, turbulence_intensity);
+  set_parameter("Length_scale", 0.0, !required, length_scale);
+  set_parameter("Time_scale", 0.0, !required, time_scale);
+  set_parameter("Seed", 1, !required, seed);
+}
+
+void VelocityFluctuationsParameters::set_values(
+    tinyxml2::XMLElement *xml_elem) {
+  std::string error_msg = "Unknown " + xml_element_name_ + " XML element '";
+  using std::placeholders::_1;
+  using std::placeholders::_2;
+  std::function<void(const std::string &, const std::string &)> ftpr =
+      std::bind(&VelocityFluctuationsParameters::set_parameter_value, *this, _1,
+                _2);
+  xml_util_set_parameters(ftpr, xml_elem, error_msg);
+  check_required();
+
+  value_set = true;
+}
+
+void VelocityFluctuationsParameters::print_parameters() {
+  std::cout << std::endl;
+  std::cout << "---------------------------------" << std::endl;
+  std::cout << "Velocity fluctuations parameters" << std::endl;
   std::cout << "---------------------------------" << std::endl;
   auto params_name_value = get_parameter_list();
   for (auto &[key, value] : params_name_value) {
@@ -611,6 +648,9 @@ void BoundaryConditionParameters::print_parameters() {
   if (coupling_interface.value_set) {
     coupling_interface.print_parameters();
   }
+  if (velocity_fluctuations.value_set) {
+    velocity_fluctuations.print_parameters();
+  }
 }
 
 void BoundaryConditionParameters::set_values(tinyxml2::XMLElement *xml_elem) {
@@ -630,6 +670,8 @@ void BoundaryConditionParameters::set_values(tinyxml2::XMLElement *xml_elem) {
       rcr.set_values(item);
     } else if (name == CouplingInterfaceParameters::xml_element_name_) {
       coupling_interface.set_values(item);
+    } else if (name == VelocityFluctuationsParameters::xml_element_name_) {
+      velocity_fluctuations.set_values(item);
     } else if (item->GetText() != nullptr) {
       auto value = item->GetText();
       try {

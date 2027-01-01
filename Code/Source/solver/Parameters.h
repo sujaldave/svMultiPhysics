@@ -847,6 +847,46 @@ class CouplingInterfaceParameters : public ParameterLists
     bool value_set = false;
 };
 
+/// @brief The VelocityFluctuationsParameters class stores parameters for the
+/// random fluctuations added to the velocity prescribed on an inlet, under
+/// Add_BC. See the VelocityFluctuations class for their definition.
+///
+/// \code {.xml}
+/// <Velocity_fluctuations>
+///   <Turbulence_intensity> 0.05 </Turbulence_intensity>
+///   <Length_scale> 0.1 </Length_scale>
+///   <Time_scale> 0.001 </Time_scale>
+///   <Seed> 1 </Seed>
+/// </Velocity_fluctuations>
+/// \endcode
+class VelocityFluctuationsParameters : public ParameterLists
+{
+  public:
+    VelocityFluctuationsParameters();
+
+    static const std::string xml_element_name_;
+
+    void set_values(tinyxml2::XMLElement* xml_elem);
+    void print_parameters();
+
+    // Root mean square of a velocity component divided by the mean velocity
+    // through the face, as a fraction.
+    Parameter<double> turbulence_intensity;
+
+    // Distance over which the fluctuations are correlated. 0 (default):
+    // independent random numbers at every node.
+    Parameter<double> length_scale;
+
+    // Time over which the fluctuations are correlated. 0 (default):
+    // independent random numbers at every time step.
+    Parameter<double> time_scale;
+
+    // Selects the sequence of random numbers.
+    Parameter<int> seed;
+
+    bool value_set = false;
+};
+
 /// @brief The BoundaryConditionParameters stores paramaters for various
 /// type of boundary conditions under the Add_BC XML element.
 class BoundaryConditionParameters : public ParameterLists
@@ -862,6 +902,9 @@ class BoundaryConditionParameters : public ParameterLists
 
     // svZeroDSolver coupling subsection (with Time_dependence Coupled).
     CouplingInterfaceParameters coupling_interface;
+
+    // Random fluctuations added to a prescribed velocity.
+    VelocityFluctuationsParameters velocity_fluctuations;
 
     // Add_BC name= attribute.
     Parameter<std::string> name;

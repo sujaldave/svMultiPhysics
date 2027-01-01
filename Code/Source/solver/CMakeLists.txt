@@ -304,6 +304,7 @@ set(CSRCS
   BoundaryCondition.h BoundaryCondition.cpp
   RobinBoundaryCondition.h RobinBoundaryCondition.cpp
   CoupledBoundaryCondition.h CoupledBoundaryCondition.cpp
+  VelocityFluctuations.h VelocityFluctuations.cpp
 )
 
   # Set PETSc interace code.

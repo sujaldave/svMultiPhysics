@@ -90,6 +90,10 @@ void baf_ini(Simulation* simulation, SolutionStates& solutions)
       int iM = bc.iM;
       bc_ini(com_mod, cm_mod, bc, com_mod.msh[iM].fa[iFa], solutions);
 
+      if (bc.velocity_fluctuations.defined()) {
+        bc.velocity_fluctuations.initialize(com_mod, com_mod.msh[iM].fa[iFa], solutions);
+      }
+
       if (com_mod.msh[iM].lShl) {
         shl_bc_ini(com_mod, cm_mod, bc, com_mod.msh[iM].fa[iFa], com_mod.msh[iM], solutions);
       }

@@ -1031,6 +1031,10 @@ void set_bc_dir(ComMod& com_mod, SolutionStates& solutions)
       // Modifies: tmpA, tmpY
       set_bc::set_bc_dir_l(com_mod, bc, com_mod.msh[iM].fa[iFa], tmpA, tmpY, lDof);
 
+      if (bc.velocity_fluctuations.defined()) {
+        bc.velocity_fluctuations.add(com_mod.cm, com_mod.cTS, com_mod.dt, tmpA, tmpY);
+      }
+
       if (std::find(eDir.begin(), eDir.end(), true) != eDir.end()) {
         if (utils::btest(bc.bType, enum_int(BoundaryConditionType::bType_impD))) {
 

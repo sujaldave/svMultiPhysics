@@ -24,6 +24,7 @@
 #include "SolutionStates.h"
 #include "Timer.h"
 #include "Vector.h"
+#include "VelocityFluctuations.h"
 #include "ActiveStress.h"
 
 #include "DebugMsg.h"
@@ -172,6 +173,9 @@ class bcType
 
     // Coupled BC class
     CoupledBoundaryCondition coupled_bc;
+
+    // Dir: random fluctuations added to the prescribed velocity
+    VelocityFluctuations velocity_fluctuations;
 
 };
 

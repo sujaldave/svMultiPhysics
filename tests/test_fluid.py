@@ -48,6 +48,92 @@ def test_pipe_output_error(n_proc, tmp_path):
         run_by_name(str(case), "solver.xml", 2, n_proc, clean=False, timeout=30)
     assert (case / f"{n_proc}-procs").read_text() == "preserve this file"
 
+def add_velocity_fluctuations(tree, settings):
+    """Add a <Velocity_fluctuations> block to the inlet of a pipe case"""
+    block = ET.SubElement(tree.find(".//Add_BC[@name='lumen_inlet']"), "Velocity_fluctuations")
+    for name, value in settings.items():
+        ET.SubElement(block, name).text = value
+
+@pytest.mark.parametrize("scales", [{}, {"Length_scale": "0.5", "Time_scale": "0.01", "Seed": "3"}],
+                         ids=["white_noise", "correlated"])
+def test_pipe_velocity_fluctuations(n_proc, tmp_path, scales):
+    # Random fluctuations on the inlet change at every time step and keep the
+    # flow rate. The result depends neither on the number of processes nor on
+    # a restart.
+    source = Path(__file__).parent / "cases/fluid/pipe_RCR_3d"
+    intensity = 0.05
+
+    def run(name, n_proc, last_steps, settings=None):
+        # Returns the velocity after time steps 1 and 2. The simulation is
+        # restarted after each of last_steps but the final one.
+        case = tmp_path / name
+        shutil.copytree(source, case, ignore=shutil.ignore_patterns("*-procs", "histor.dat"))
+        tree = ET.parse(case / "solver.xml")
+        if settings:
+            add_velocity_fluctuations(tree, settings)
+        general = tree.getroot().find("GeneralSimulationParameters")
+        general.find("Increment_in_saving_VTK_files").text = "1"
+        for i, last_step in enumerate(last_steps):
+            general.find("Number_of_time_steps").text = str(last_step)
+            general.find("Continue_previous_simulation").text = str(i > 0).lower()
+            tree.write(case / "solver.xml")
+            run_by_name(str(case), "solver.xml", last_step, n_proc, clean=(i == 0))
+        results = [meshio.read(case / f"{n_proc}-procs/result_{step:03d}.vtu") for step in (1, 2)]
+        return [result.point_data["Velocity"] for result in results]
+
+    settings = {"Turbulence_intensity": str(intensity), **scales}
+    clean = run("clean", 1, [2])
+    straight = run("straight", 1, [2], settings)
+    restarted = run("restarted", n_proc, [1, 2], settings)
+    for result, expected in zip(restarted, straight):
+        np.testing.assert_allclose(result, expected, rtol=0, atol=1e-9 * np.abs(expected).max())
+
+    # Triangles of the inlet, which is the plane z = 7.5, and the area around
+    # each node.
+    mesh = meshio.read(source / "mesh/mesh-complete.mesh.vtu")
+    triangles = np.concatenate([np.delete(mesh.cells_dict["tetra"], i, axis=1) for i in range(4)])
+    triangles = triangles[np.all(np.isclose(mesh.points[triangles, 2], 7.5), axis=1)]
+    a, b, c = np.moveaxis(mesh.points[triangles], 1, 0)
+    areas = np.zeros(len(mesh.points))
+    np.add.at(areas, triangles, np.linalg.norm(np.cross(b - a, c - a), axis=1)[:, None] / 6)
+
+    shapes = []
+    for mean, velocity in zip(clean, restarted):
+        speed = np.linalg.norm(mean, axis=1)
+        flow = areas @ mean[:, 2]
+        np.testing.assert_allclose(areas @ velocity[:, 2], flow, rtol=1e-8)
+
+        # Zero at the wall, and the requested intensity. At a single time step
+        # the intensity is only approximately the requested one.
+        fluctuation = velocity - mean
+        inside = (areas > 0) & (speed > 0)
+        assert np.all(fluctuation[(areas > 0) & (speed == 0)] == 0)
+        rms = np.sqrt(areas @ (fluctuation**2).mean(axis=1) / areas.sum())
+        assert rms / (abs(flow) / areas.sum()) == pytest.approx(intensity, rel=0.3)
+        shapes.append((fluctuation[inside] / speed[inside, None]).ravel())
+
+    # White noise is independent at every time step. Otherwise the correlation
+    # between the two is exp(-0.005 / 0.01) = 0.6 on average.
+    correlation = np.corrcoef(*shapes)[0, 1]
+    assert correlation == pytest.approx(0.6 if scales else 0.0, abs=0.2)
+
+@pytest.mark.parametrize("settings, is_weak, message", [
+    ({"Turbulence_intensity": "5"}, False, "must be a fraction between 0 and 1"),
+    ({"Length_scale": "0.5"}, False, "Turbulence_intensity"),
+    ({"Turbulence_intensity": "0.05"}, True, "need a fluid equation and a strongly applied"),
+])
+def test_pipe_velocity_fluctuations_error(tmp_path, settings, is_weak, message):
+    case = tmp_path / "pipe"
+    shutil.copytree(Path(__file__).parent / "cases/fluid/pipe_RCR_3d", case,
+                    ignore=shutil.ignore_patterns("*-procs", "histor.dat"))
+    tree = ET.parse(case / "solver.xml")
+    add_velocity_fluctuations(tree, settings)
+    if is_weak:
+        ET.SubElement(tree.find(".//Add_BC[@name='lumen_inlet']"), "Weakly_applied").text = "true"
+    tree.write(case / "solver.xml")
+    with pytest.raises(RuntimeError, match=message):
+        run_by_name(str(case), "solver.xml", 2)
+
 def test_pipe_RCR_3d_fourier_coeff(n_proc):
     test_folder = "pipe_RCR_3d_fourier_coeff"
     t_max = 2

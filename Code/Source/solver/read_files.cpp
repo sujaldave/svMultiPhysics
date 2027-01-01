@@ -775,6 +775,29 @@ void read_bc(Simulation* simulation, EquationParameters* eq_params, eqType& lEq,
     }
   }
 
+  // Random fluctuations added to the prescribed velocity
+  //
+  if (bc_params->velocity_fluctuations.value_set) {
+    const auto& params = bc_params->velocity_fluctuations;
+    const auto& face_name = com_mod.msh[lBc.iM].fa[lBc.iFa].name;
+    const bool is_supported = lEq.phys == Equation_fluid &&
+        utils::btest(lBc.bType, enum_int(BoundaryConditionType::bType_Dir)) &&
+        !utils::btest(lBc.bType, enum_int(BoundaryConditionType::bType_cpl)) &&
+        !utils::btest(lBc.bType, enum_int(BoundaryConditionType::bType_impD)) &&
+        !lBc.weakDir && bc_params->effective_direction().empty();
+
+    svmp::check<svmp::FE::InvalidArgumentException>(is_supported,
+        "<Velocity_fluctuations> on face '" + face_name + "' need a fluid equation and a strongly applied "
+        "Dirichlet boundary condition on all velocity components, without coupling.");
+
+    lBc.velocity_fluctuations = VelocityFluctuations(params.turbulence_intensity.value(),
+        params.length_scale.value(), params.time_scale.value(), params.seed.value());
+
+    simulation->logger.log_message("Velocity fluctuations on face '" + face_name + "': turbulence intensity",
+        params.turbulence_intensity.value(), ", length scale", params.length_scale.value(), ", time scale",
+        params.time_scale.value(), ", seed", params.seed.value());
+  }
+
   // Read BCs for shells with triangular elements. Not necessary for
   // NURBS elements
   //

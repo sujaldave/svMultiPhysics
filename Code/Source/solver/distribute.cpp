@@ -754,6 +754,10 @@ void dist_bc(ComMod& com_mod, const CmMod& cm_mod, const cmType& cm, bcType& lBc
     }
   }
 
+  // Communicating the parameters of the velocity fluctuations
+  //
+  lBc.velocity_fluctuations.distribute(cm_mod, cm);
+
   // Communicating Robin BC
   //
   bool has_robin_bc = lBc.robin_bc.is_initialized();
